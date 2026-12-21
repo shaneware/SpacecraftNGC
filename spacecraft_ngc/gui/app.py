@@ -1,0 +1,363 @@
+"""
+Main application window for the SpacecraftNgc educational simulator.
+
+Layout:
+  ┌─────────────┬──────────────────────────┬───────────────────────┐
+  │  Left Panel │     Center Visualization  │   Right Education     │
+  │  (Config)   │   3D sphere + plots       │   Learn + Quiz        │
+  │  250px      │   ~600px                  │   350px               │
+  ├─────────────┴──────────────────────────┴───────────────────────┤
+  │              Status bar + Run / MC controls                      │
+  └──────────────────────────────────────────────────────────────────┘
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+import threading
+import queue
+
+from ..physics.attitude     import SpacecraftProperties
+from ..physics.magnetorquer import MagnetorquerAssembly, default_rods
+from ..analysis             import ANALYSES
+
+from .spacecraft_panel     import SpacecraftPanel
+from .sim_control_panel    import SimControlPanel
+from .visualization_panel  import VisualizationPanel
+from .education_panel      import EducationPanel
+
+
+# ---------------------------------------------------------------------------
+# Colour palette (Catppuccin-inspired dark theme)
+# ---------------------------------------------------------------------------
+BG       = '#1e1e2e'
+BG2      = '#2a2a3e'
+BG3      = '#181825'
+ACCENT   = '#89b4fa'
+TEXT     = '#cdd6f4'
+GREEN    = '#a6e3a1'
+RED      = '#f38ba8'
+YELLOW   = '#f9e2af'
+SUBTEXT  = '#6c7086'
+SURFACE  = '#313244'
+
+
+def _apply_dark_theme(root: tk.Tk):
+    """Apply a dark ttk theme to the application."""
+    style = ttk.Style(root)
+    style.theme_use('clam')
+
+    style.configure('.', background=BG, foreground=TEXT, fieldbackground=BG2,
+                    bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=BG3,
+                    insertcolor=TEXT, selectbackground=ACCENT, selectforeground=BG3)
+
+    style.configure('TNotebook',          background=BG3, bordercolor=SURFACE)
+    style.configure('TNotebook.Tab',      background=BG2, foreground=SUBTEXT,
+                    padding=[8, 3])
+    style.map('TNotebook.Tab',
+              background=[('selected', SURFACE)],
+              foreground=[('selected', TEXT)])
+
+    style.configure('TFrame',            background=BG)
+    style.configure('TLabel',            background=BG, foreground=TEXT)
+    style.configure('TLabelframe',       background=BG, foreground=ACCENT,
+                    bordercolor=SURFACE)
+    style.configure('TLabelframe.Label', background=BG, foreground=ACCENT,
+                    font=('Helvetica', 9, 'bold'))
+
+    style.configure('TButton',           background=SURFACE, foreground=TEXT,
+                    padding=[6, 3], relief='flat')
+    style.map('TButton',
+              background=[('active', ACCENT), ('pressed', BG3)],
+              foreground=[('active', BG3)])
+
+    style.configure('TEntry',            background=BG2, foreground=TEXT,
+                    insertcolor=TEXT, bordercolor=SURFACE, relief='flat')
+    style.configure('TCombobox',         background=BG2, foreground=TEXT,
+                    fieldbackground=BG2, arrowcolor=TEXT)
+    style.configure('TRadiobutton',      background=BG, foreground=TEXT)
+    style.configure('TCheckbutton',      background=BG, foreground=TEXT)
+    style.configure('TSeparator',        background=SURFACE)
+    style.configure('TScrollbar',        background=SURFACE, troughcolor=BG3,
+                    arrowcolor=TEXT)
+    style.configure('TProgressbar',      background=GREEN, troughcolor=BG2)
+    style.configure('TScale',            background=BG, troughcolor=SURFACE,
+                    sliderlength=14)
+    style.configure('Vertical.TScrollbar', background=SURFACE)
+    style.configure('Horizontal.TScale',   background=BG)
+    style.configure('TSpinbox',           background=BG2, foreground=TEXT,
+                    fieldbackground=BG2, arrowcolor=TEXT, bordercolor=SURFACE)
+    style.configure('TMenubutton',        background=BG2, foreground=TEXT)
+    style.configure('TMenu',             background=BG2, foreground=TEXT)
+
+
+# ---------------------------------------------------------------------------
+# Main Application
+# ---------------------------------------------------------------------------
+
+class SpacecraftNgcApp:
+    """Top-level application class."""
+
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("SpacecraftNGC — 6U CubeSat Attitude Control Simulator")
+        self.root.geometry("1280x900")
+        self.root.configure(bg=BG)
+        self.root.minsize(1000, 700)
+
+        _apply_dark_theme(self.root)
+
+        # Shared simulation state
+        self._assembly  = MagnetorquerAssembly(default_rods())
+        self._sc_props  = SpacecraftProperties()
+        self._sim_thread = None
+        self._stop_flag  = threading.Event()
+        self._progress_queue = queue.Queue()
+        self._result_queue   = queue.Queue()
+
+        self._build_menu()
+        self._build_main_layout()
+        self._build_status_bar()
+
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ------------------------------------------------------------------
+    # Menu
+    # ------------------------------------------------------------------
+
+    def _build_menu(self):
+        menubar = tk.Menu(self.root, bg=BG2, fg=TEXT, activebackground=ACCENT,
+                          activeforeground=BG3, relief='flat')
+
+        file_menu = tk.Menu(menubar, tearoff=0, bg=BG2, fg=TEXT,
+                            activebackground=ACCENT, activeforeground=BG3)
+        file_menu.add_command(label="Reset to Defaults", command=self._reset_defaults)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self._on_close)
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=0, bg=BG2, fg=TEXT,
+                            activebackground=ACCENT, activeforeground=BG3)
+        help_menu.add_command(label="About", command=self._show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+
+        self.root.config(menu=menubar)
+
+    # ------------------------------------------------------------------
+    # Main layout
+    # ------------------------------------------------------------------
+
+    def _build_main_layout(self):
+        # Three-column layout using PanedWindow
+        main_pane = ttk.PanedWindow(self.root, orient='horizontal')
+        main_pane.pack(fill='both', expand=True, padx=4, pady=4)
+
+        # ---- Left: config notebook ----
+        left_frame = ttk.Frame(main_pane)
+        main_pane.add(left_frame, weight=1)
+
+        config_nb = ttk.Notebook(left_frame)
+        config_nb.pack(fill='both', expand=True)
+
+        sc_tab   = ttk.Frame(config_nb, padding=2)
+        sim_tab  = ttk.Frame(config_nb, padding=2)
+        config_nb.add(sc_tab,  text='🛸 Spacecraft')
+        config_nb.add(sim_tab, text='⚙ Sim Config')
+
+        self._sc_panel = SpacecraftPanel(
+            sc_tab, assembly=self._assembly, sc_props=self._sc_props)
+        self._sc_panel.pack(fill='both', expand=True)
+
+        self._sim_ctrl = SimControlPanel(sim_tab)
+        self._sim_ctrl.pack(fill='both', expand=True)
+
+        # Run controls at bottom of left panel
+        self._build_run_controls(left_frame)
+
+        # ---- Center: visualization ----
+        center_frame = ttk.Frame(main_pane)
+        main_pane.add(center_frame, weight=4)
+
+        self._vis_panel = VisualizationPanel(center_frame)
+        self._vis_panel.pack(fill='both', expand=True)
+
+        # ---- Right: education ----
+        right_frame = ttk.Frame(main_pane)
+        main_pane.add(right_frame, weight=2)
+
+        self._edu_panel = EducationPanel(right_frame)
+        self._edu_panel.pack(fill='both', expand=True)
+
+    def _build_run_controls(self, parent):
+        frame = ttk.LabelFrame(parent, text="Simulation Controls", padding=6)
+        frame.pack(fill='x', padx=2, pady=4)
+
+        # First analysis shares a row with Stop; the rest go on the next row
+        rows = [ttk.Frame(frame), ttk.Frame(frame)]
+        rows[0].pack(fill='x', pady=(0, 4))
+        rows[1].pack(fill='x')
+
+        self._analysis_btns = []
+        for i, cls in enumerate(ANALYSES):
+            btn = ttk.Button(rows[min(i, 1)], text=f"{cls.icon}  {cls.name}",
+                             command=lambda c=cls: self._start(c), width=16 if i == 0 else 14)
+            btn.pack(side='left', padx=2)
+            self._analysis_btns.append(btn)
+            if i == 0:
+                self._stop_btn = ttk.Button(rows[0], text="■  Stop",
+                                             command=self._stop_simulation,
+                                             state='disabled', width=8)
+                self._stop_btn.pack(side='left', padx=2)
+
+        # Progress bar
+        self._progress_var = tk.DoubleVar(value=0)
+        self._progress_bar = ttk.Progressbar(frame, variable=self._progress_var,
+                                              maximum=100, mode='determinate')
+        self._progress_bar.pack(fill='x', pady=(6, 0))
+
+    # ------------------------------------------------------------------
+    # Status bar
+    # ------------------------------------------------------------------
+
+    def _build_status_bar(self):
+        self._status_frame = ttk.Frame(self.root, relief='sunken')
+        self._status_frame.pack(fill='x', side='bottom', padx=0, pady=0)
+
+        self._status_label = ttk.Label(
+            self._status_frame,
+            text="Ready.  Configure spacecraft and orbit, then click 'Run Simulation'.",
+            font=('Helvetica', 9), anchor='w', padding=[6, 2]
+        )
+        self._status_label.pack(side='left', fill='x', expand=True)
+
+        self._sim_info_label = ttk.Label(
+            self._status_frame, text="", font=('Courier', 8), padding=[6, 2]
+        )
+        self._sim_info_label.pack(side='right')
+
+    def _set_status(self, msg: str, info: str = ""):
+        self._status_label.config(text=msg)
+        self._sim_info_label.config(text=info)
+
+    # ------------------------------------------------------------------
+    # Running analyses
+    # ------------------------------------------------------------------
+
+    def _set_running(self, running: bool):
+        for btn in self._analysis_btns:
+            btn.config(state='disabled' if running else 'normal')
+        self._stop_btn.config(state='normal' if running else 'disabled')
+
+    def _start(self, analysis_cls):
+        if self._sim_thread and self._sim_thread.is_alive():
+            return
+
+        if not self._assembly.rods:
+            messagebox.showwarning("No Magnetorquers",
+                                   "Please add at least one torque rod before simulating.")
+            return
+
+        cfg = self._sim_ctrl.build_sim_config(self._assembly, self._sc_props)
+        cfg.solar_panel_normals = self._sc_panel.get_solar_panel_normals()
+        analysis = self._sim_ctrl.build_analysis(analysis_cls)
+
+        self._set_running(True)
+        self._progress_var.set(0)
+        self._set_status(analysis.running_status())
+        self._edu_panel.load_topic_by_key(analysis.topic(cfg))
+
+        self._stop_flag = stop = threading.Event()
+
+        def _progress(frac, status=None):
+            if not stop.is_set():
+                self._progress_queue.put((frac * 100, status))
+
+        def _worker():
+            self._result_queue.put((analysis, analysis.run(cfg, _progress)))
+
+        self._sim_thread = threading.Thread(target=_worker, daemon=True)
+        self._sim_thread.start()
+        self._poll_queue()
+
+    def _stop_simulation(self):
+        self._stop_flag.set()
+        self._set_status("Simulation stopped by user.")
+        self._set_running(False)
+
+    def _poll_queue(self):
+        """Check queues for progress updates and results (runs in main thread)."""
+        try:
+            while True:
+                pct, status = self._progress_queue.get_nowait()
+                self._progress_var.set(pct)
+                if status:
+                    self._set_status(status)
+        except queue.Empty:
+            pass
+
+        try:
+            analysis, result = self._result_queue.get_nowait()
+            self._on_done(analysis, result)
+            return
+        except queue.Empty:
+            pass
+
+        self.root.after(100, self._poll_queue)
+
+    def _on_done(self, analysis, result):
+        self._progress_var.set(100)
+        self._set_running(False)
+
+        self._vis_panel.show_result(result)
+
+        m = result.nominal.metrics()
+        settled = m['settling_time_s']
+        settled_str = f"{settled:.0f}s" if settled is not None else "NOT settled"
+        info = (f"Settled: {settled_str}  "
+                f"|ω|_rms: {m['rms_omega_final_rad_s']:.4f} rad/s  "
+                f"Power: {m['mean_power_fraction']*100:.0f}%")
+        self._set_status(analysis.done_status, info + result.summary)
+
+    # ------------------------------------------------------------------
+    # Misc
+    # ------------------------------------------------------------------
+
+    def _reset_defaults(self):
+        self._assembly.rods[:] = default_rods()
+        self._sc_panel.refresh()
+        self._set_status("Reset to defaults.")
+
+    def _show_about(self):
+        messagebox.showinfo(
+            "About SpacecraftNGC",
+            "SpacecraftNGC — 6U CubeSat Attitude Control Simulator\n\n"
+            "An educational tool for onboarding NGC software engineers.\n\n"
+            "Physics:\n"
+            "  • Two-body Keplerian orbital mechanics\n"
+            "  • Rigid-body attitude dynamics (Euler + quaternion kinematics)\n"
+            "  • Tilted-dipole magnetic field model\n"
+            "  • Torque rod magnetorquer actuation\n\n"
+            "Control:\n"
+            "  • B-dot detumbling\n"
+            "  • TRIAD / QUEST attitude determination\n"
+            "  • PD pointing control with torque allocation\n"
+            "  • Momentum wheel desaturation\n\n"
+            "Monte Carlo uncertainty analysis.\n\n"
+            "Reference frames: ECI (J2000), LVLH, Body, Heliocentric."
+        )
+
+    def _on_close(self):
+        self._stop_flag.set()
+        self.root.quit()
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def launch():
+    app = SpacecraftNgcApp()
+    app.run()

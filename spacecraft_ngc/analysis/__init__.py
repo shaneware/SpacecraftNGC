@@ -1,0 +1,11 @@
+"""
+Analyses the GUI can run.  To add one: subclass `base.Analysis` in a new module,
+declare its parameters with `params.param`, and append the class to ANALYSES.
+The GUI adds a button for it, and a Sim Config tab when it has parameters.
+"""
+
+from .base import Analysis, AnalysisResult, Band
+from .single import SingleRun
+from .monte_carlo import MonteCarlo
+
+ANALYSES: tuple[type[Analysis], ...] = (SingleRun, MonteCarlo)
