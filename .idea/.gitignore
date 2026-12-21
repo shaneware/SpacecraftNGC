@@ -1,0 +1,9 @@
+# Default ignored files
+/shelf/
+/workspace.xml
+/verify-artifacts
+/.claude
+/.venv
+/docs
+# Editor-based HTTP Client requests
+/httpRequests/
