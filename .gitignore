@@ -3,3 +3,4 @@
 /.idea
 /docs/
 /verify-artifacts/
+__pycache__/
