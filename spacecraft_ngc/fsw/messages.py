@@ -24,13 +24,18 @@ class KnowledgeSource(IntEnum):
     TRIAD = 7
     QUEST = 8
     DEAD_RECKONING = 9
+    GYRO_BIAS_REMOVED = 10
+    MEKF_STAR = 11
+    MEKF_SUN = 12
+    MEKF_MAG = 13
+    MEKF_GYRO = 14
 
     @property
     def label(self) -> str:
         return _KNOWLEDGESOURCE_LABELS[self]
 
 
-_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning')
+_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only')
 
 
 _SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??ddddBdddddddddddddddddddddd')
@@ -168,14 +173,14 @@ class ActuatorCommand:
         )
 
 
-_TELEMETRY = struct.Struct('<ddddddddddBBB')
+_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddB')
 
 
 @dataclass
 class Telemetry:
     """What the flight software believes, and where each belief came from."""
     MSG_ID: ClassVar[int] = 4
-    WIRE_SIZE: ClassVar[int] = 83
+    WIRE_SIZE: ClassVar[int] = 285
 
     q_est: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Estimated attitude, body to ECI, [x y z w]
     omega_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Estimated body rate [rad/s]
@@ -183,6 +188,11 @@ class Telemetry:
     q_source: KnowledgeSource = KnowledgeSource.TRUTH   # Source of q_est
     omega_source: KnowledgeSource = KnowledgeSource.TRUTH   # Source of omega_est
     B_source: KnowledgeSource = KnowledgeSource.TRUTH   # Source of B_est
+    bias_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Estimated gyro bias (zero if the estimator does not estimate it) [rad/s]
+    has_cov: bool = False   # cov and nis are meaningful (the estimator is a Kalman filter)
+    cov: np.ndarray = field(default_factory=lambda: np.zeros(21))   # Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row [rad², rad²/s, rad²/s²]
+    nis: float = 0.0   # Normalized innovation squared, summed over this step's measurement updates
+    nis_dof: int = 0   # Degrees of freedom of nis (0: no update this step)
 
     def pack(self) -> bytes:
         return _TELEMETRY.pack(
@@ -192,6 +202,11 @@ class Telemetry:
             int(self.q_source),
             int(self.omega_source),
             int(self.B_source),
+            *self.bias_est,
+            self.has_cov,
+            *self.cov,
+            self.nis,
+            self.nis_dof,
         )
 
     @classmethod
@@ -204,4 +219,9 @@ class Telemetry:
             q_source=KnowledgeSource(v[10]),
             omega_source=KnowledgeSource(v[11]),
             B_source=KnowledgeSource(v[12]),
+            bias_est=np.array(v[13:16]),
+            has_cov=v[16],
+            cov=np.array(v[17:38]),
+            nis=v[38],
+            nis_dof=v[39],
         )

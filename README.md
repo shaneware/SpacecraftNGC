@@ -30,10 +30,16 @@ They include noise, bias, quantization, sample rates, and availability limits su
 - Reaction wheels (Blue Canyon RWP050), with torque and momentum limits and magnetic momentum dumping.
 
 **Estimation**
-- *Sensor feedback*: rate from the gyro, field from the magnetometer, and attitude from the star tracker or from Sun plus magnetometer (TRIAD or QUEST). When nothing measures attitude, the estimate dead-reckons.
+- *MEKF*: a multiplicative extended Kalman filter that estimates attitude and gyro bias together. It propagates with the gyro and corrects with every star-tracker, sun-sensor and magnetometer sample, weighted by its datasheet noise. A NEES panel shows whether the filter's own covariance is honest.
+- *Sensor feedback (rate from gyro)*: the raw gyro rate, the magnetometer field, and attitude from the star tracker or from Sun plus magnetometer (TRIAD or QUEST). When nothing measures attitude, the estimate dead-reckons and drifts with the gyro bias.
 - *Perfect knowledge*: the controller sees the true state. This isolates control problems from estimation problems.
 
-**Control laws**: free tumble, B-dot detumbling, gyro rate damping, PD pointing with magnetorquers, and PD pointing with reaction wheels.
+**Ground calibration** (from telemetry only)
+- Magnetometer hard iron, soft iron and alignment, in two steps: an ellipsoid fit against IGRF, then alignment to the star tracker.
+- Gyro scale factor, axis alignment and bias, fitted against star-tracker rates.
+- A wheel-driven calibration maneuver provides the excitation. The Calibration page grades each fit against the simulation's truth.
+
+**Control laws**: free tumble, B-dot detumbling, gyro rate damping, PD pointing with magnetorquers, PD pointing with reaction wheels, and a calibration maneuver.
 
 **Analyses**
 - Single runs.
@@ -41,13 +47,13 @@ They include noise, bias, quantization, sample rates, and availability limits su
 
 **Reference mission and requirements**
 - RefSat-6, a 6U Earth-observation mission in a 500 km sun-synchronous orbit.
-- 18 traceable requirements, each with an automated check.
+- 20 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
 
 **Flight-software interface**
 - The flight software talks to the simulator only through four generated messages.
 - The same flight software can therefore be tested in-process, through its byte format, and later as C++ or on a Raspberry Pi.
 
-**Learning content**: 19 topics with worked examples and quizzes. They cover reference frames through to flight-software interfaces.
+**Learning content**: 22 topics with worked examples and quizzes, from reference frames through Kalman filtering, observability and ground calibration.
 
 ## Install and launch
 
@@ -102,15 +108,16 @@ At the bottom are **▶ Run Simulation**, **■ Stop** and **🎲 Monte Carlo**.
 A 3D view of the spacecraft and Earth, with playback controls, sits beside four plot pages:
 
 - **Attitude & Power**: attitude error, body rates, magnetic field and power.
-- **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability.
+- **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability. With the MEKF it adds the estimated gyro bias and a NEES panel that says whether the filter is consistent, overconfident or underconfident.
 - **Actuators**: commanded against delivered dipole and torque, and wheel momentum.
 - **Disturbances**: the size of each disturbance torque, and the momentum each one would store.
+- **Calibration**: the ground calibration fitted to this run's telemetry, graded against the truth. Best after the *Calibration pass* scenario.
 
 The status bar summarizes the run: settling time, residual rate, knowledge error and average power. After a Monte Carlo campaign it adds the convergence rate.
 
 ### Right: learn
 
-- **📖 Learn**: 19 topics, from reference frames and orbital mechanics through sensors, estimation, disturbances, requirements and the flight-software interface.
+- **📖 Learn**: 22 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements and the flight-software interface.
 - **Quiz**: questions for the topic you're reading.
 
 **File → Reset to Defaults** restores the starting configuration at any time.
@@ -124,10 +131,13 @@ The status bar summarizes the run: settling time, residual rate, knowledge error
 | Magnetometer next to the torque rods | Why rods and magnetometers must not run at the same time |
 | Fine pointing with reaction wheels | A 30° slew with the star tracker in the loop |
 | Star tracker outages (dead reckoning) | The estimate drifting while the Earth blinds the tracker |
+| Star tracker outages with an MEKF | The same outages with gyro-bias estimation: 77° becomes 3.6° |
 | Wheel saturation and momentum dumping | Magnetorquers unloading nearly full wheels |
 | RefSat-6: detumble (ADCS-001) | The reference mission's detumble requirement case |
 | RefSat-6: which disturbance dominates? | Inertial hold where all motion comes from disturbances |
 | RefSat-6: low orbit, drag dominates | The same hold at 350 km, where drag grows tenfold |
+| RefSat-6: attitude knowledge with an MEKF (ADCS-003) | The knowledge requirement case, with the filter's consistency check |
+| Calibration pass: maneuver for ground calibration | Uncalibrated sensors, a calibration maneuver, and the Calibration page |
 | Larger bus: ESPA-class microsat with CubeSat actuators | What undersized actuators look like |
 | ConOps quick look (perfect knowledge) | A fast first answer before adding sensor realism |
 
@@ -168,7 +178,9 @@ spacecraft_ngc/
   simulation.py               the simulation loop: truth → sensors → flight software → actuators → dynamics
   physics/                    attitude dynamics, orbit, IGRF, atmosphere, disturbances, wheels, rods
   sensors/                    IMU, magnetometer, sun sensor, star tracker
-  estimation.py               estimators that run on the flight-software side
+  estimation.py, mekf.py      estimators that run on the flight-software side, and the MEKF math
+  consistency.py              NEES and NIS: is a filter's covariance honest?
+  ground/                     ground calibration tools that work from downlinked telemetry only
   control/                    control laws and attitude determination (TRIAD, QUEST)
   fsw/                        message schema, generator, generated messages, ICD and flight-software runtime
   analysis/                   single run and Monte Carlo
@@ -190,4 +202,5 @@ The simulator is for teaching and analysis, not flight qualification.
 - The atmosphere is an exponential model with no solar-cycle variation.
 - The surface model ignores self-shadowing.
 - There is no GNSS receiver model: the flight software receives the true orbit.
-- The estimator is a simple rate-from-gyro design. An MEKF is planned, and until then two RefSat-6 requirements fail by design.
+- Calibrations are fitted but not yet uploaded to the flight software. That needs a flight parameter table, planned with the C++ flight software.
+- Two RefSat-6 requirements still fail by design, pending later phases: pointing (control design) and whole-orbit knowledge (nadir pointing).

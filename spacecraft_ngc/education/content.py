@@ -673,6 +673,10 @@ from .mission_topics import MISSION_TOPICS  # noqa: E402  (mission, environment,
 
 TOPICS.update(MISSION_TOPICS)
 
+from .estimation_topics import ESTIMATION_TOPICS  # noqa: E402  (MEKF, observability, ground calibration)
+
+TOPICS.update(ESTIMATION_TOPICS)
+
 
 def get_topic_list() -> list[tuple[str, str, str]]:
     """Return list of (key, icon, title) for all topics."""

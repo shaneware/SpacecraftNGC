@@ -51,7 +51,8 @@ class FastChecks(unittest.TestCase):
             self.assertTrue(row.result.passed, f'{row.requirement.id}: {row.result.measured}')
         table = markdown(rows)
         self.assertIn('| ADCS-009 |', table)
-        self.assertIn('**Phase 2**', table)
+        self.assertIn('**Phase 4**', table)      # a requirement whose check a later phase brings
+        self.assertIn('**not run**', table)      # a slow check skipped by --fast
 
 
 if __name__ == '__main__':

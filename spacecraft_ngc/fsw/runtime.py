@@ -9,6 +9,16 @@ from ..control.laws import ControlInputs
 from .messages import MAX_WHEELS, ActuatorCommand, GroundCommand, SensorFrame, Telemetry
 
 
+_UPPER = np.triu_indices(6)       # Telemetry.cov carries the covariance's upper triangle
+
+
+def unpack_covariance(cov21: np.ndarray) -> np.ndarray:
+    """Telemetry.cov (upper triangle, row by row) back to the symmetric 6×6 matrix."""
+    P = np.zeros((6, 6))
+    P[_UPPER] = cov21
+    return P + np.triu(P, 1).T
+
+
 class FswTarget(Protocol):
     def step(self, frame: SensorFrame, command: GroundCommand) -> tuple[ActuatorCommand, Telemetry]: ...
 
@@ -27,7 +37,13 @@ class PythonFsw:
         n = frame.n_wheels
         h_body = self.wheel_axes @ frame.wheel_h[:n] if n else np.zeros(3)
         cmd = self.control(ControlInputs(know.q, know.omega, know.B_body, h_body, self.dt, command.q_target))
-        return cmd, Telemetry(know.q, know.omega, know.B_body, know.q_source, know.omega_source, know.B_source)
+        tlm = Telemetry(know.q, know.omega, know.B_body, know.q_source, know.omega_source, know.B_source,
+                        nis=know.nis, nis_dof=know.nis_dof)
+        if know.bias is not None:
+            tlm.bias_est = know.bias
+        if know.P is not None:
+            tlm.has_cov, tlm.cov = True, know.P[_UPPER]
+        return cmd, tlm
 
 
 class InProcess:

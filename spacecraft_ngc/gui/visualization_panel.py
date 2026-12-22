@@ -8,6 +8,10 @@ Plot pages:
                              each sensor was available
   • Actuators              — commanded vs delivered for every actuator channel
                              (SimResult.actuators()), wheel momentum
+  • Disturbances           — each disturbance torque and the momentum it stores
+  • Calibration            — the ground tools (ground/) fitted to this run's
+                             telemetry, graded against the simulation's truth.
+                             Computed when the page is first opened.
 """
 
 import tkinter as tk
@@ -20,6 +24,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from ..simulation import SimResult
 from ..analysis import AnalysisResult
+from ..consistency import chi2_band, consistency
 from ..physics.disturbances import DISTURBANCES
 from ..utils.quaternions import quat_rotate, quat_to_dcm
 from ..utils.frames import eci_to_lvlh_dcm, sun_vector_eci, heliocentric_dcm
@@ -36,6 +41,25 @@ PURPLE= '#cba6f7'
 
 
 FRAME_OPTIONS = ['ECI (J2000)', 'LVLH', 'Body', 'Heliocentric']
+
+
+def _source_color(label: str):
+    """Shade the knowledge error by where the attitude came from; None = not shaded (truth)."""
+    if 'truth' in label:
+        return None
+    if 'star' in label:
+        return GREEN
+    if 'dead reckoning' in label or 'gyro' in label:
+        return RED
+    if 'magnetometer' in label:
+        return ORANGE
+    return YELLOW                       # sun sensor, TRIAD, QUEST
+
+
+def _polar_scale(K: np.ndarray) -> np.ndarray:
+    """Scale-factor errors of a gyro matrix: the diagonal of the symmetric factor of K = R·P, minus 1."""
+    _, s, Vt = np.linalg.svd(K)
+    return np.diag(Vt.T @ np.diag(s) @ Vt) - 1.0
 
 
 class VisualizationPanel(ttk.Frame):
@@ -90,13 +114,16 @@ class VisualizationPanel(ttk.Frame):
         self._plot_nb = ttk.Notebook(right_frame)
         self._plot_nb.pack(fill='both', expand=True)
         pages = {name: ttk.Frame(self._plot_nb) for name in
-                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances')}
+                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration')}
         for name, page in pages.items():
             self._plot_nb.add(page, text=name)
         self._build_plots(pages['Attitude & Power'])
         self._sensor_fig, self._sensor_canvas = self._figure(pages['Sensors & Estimation'])
         self._act_fig, self._act_canvas = self._figure(pages['Actuators'])
         self._dist_fig, self._dist_canvas = self._figure(pages['Disturbances'])
+        self._cal_fig, self._cal_canvas = self._figure(pages['Calibration'])
+        self._cal_page, self._cal_stale = pages['Calibration'], False
+        self._plot_nb.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
 
         # ---- Playback controls ----
         ctrl_frame = ttk.Frame(self)
@@ -307,19 +334,22 @@ class VisualizationPanel(ttk.Frame):
         fig = self._sensor_fig
         fig.clear()
         t = result.t / 60.0
-        axes = fig.subplots(3, 1, sharex=True)
-        fig.subplots_adjust(hspace=0.4, left=0.19, right=0.97, top=0.95, bottom=0.09)
+        check = consistency(result)
+        axes = fig.subplots(4 if check else 3, 1, sharex=True)
+        fig.subplots_adjust(hspace=0.5 if check else 0.4, left=0.19, right=0.97, top=0.95, bottom=0.08)
 
         ax = axes[0]
         self._style(ax, 'Attitude knowledge error (estimate vs truth)', 'deg')
         ax.plot(t, result.knowledge_error_deg, color=PURPLE, linewidth=1.2, label='error')
         sources = np.array(result.q_source_hist)
-        for src, color in (('star tracker', GREEN), ('dead reckoning', RED)):
-            hit = sources == src
-            if hit.any():
-                ax.fill_between(t, 0, 1, where=hit, transform=ax.get_xaxis_transform(),
-                                color=color, alpha=0.12, label=f'from {src}')
+        for src in dict.fromkeys(result.q_source_hist):      # in order of first use
+            color = _source_color(src)
+            if color:
+                ax.fill_between(t, 0, 1, where=sources == src, transform=ax.get_xaxis_transform(),
+                                color=color, alpha=0.12, label=src if src.startswith('MEKF') else f'from {src}')
         ax.set_yscale('symlog', linthresh=0.01)
+        peak = float(np.max(result.knowledge_error_deg)) if len(result.t) else 1.0
+        ax.set_ylim(0, 10 ** (np.ceil(np.log10(max(peak, 0.01))) + 1.5))   # headroom for the legend
         self._legend(ax, ncol=3, loc='upper right')
 
         ax = axes[1]
@@ -332,9 +362,24 @@ class VisualizationPanel(ttk.Frame):
             for k, c in enumerate([RED, GREEN, ACCENT]):
                 ax.plot(t, np.degrees(bias[:, k]), color=c, linewidth=1.6, linestyle='--',
                         label='true gyro bias' if k == 0 else None)
+        if np.any(result.bias_est_hist):
+            for k, c in enumerate([RED, GREEN, ACCENT]):
+                ax.plot(t, np.degrees(result.bias_est_hist[:, k]), color=c, linewidth=1.0, linestyle=':',
+                        label='estimated bias (removed)' if k == 0 else None)
         self._legend(ax, ncol=4, loc='upper right')
 
-        ax = axes[2]
+        if check:
+            ax = axes[2]
+            lo, hi = chi2_band(3)
+            self._style(ax, f'Is the filter honest?  Attitude NEES: mean {check.mean_attitude:.2f} for 3 dof '
+                            f'({check.verdict().split(":")[0]})', 'NEES')
+            tc = check.t / 60.0
+            ax.fill_between(tc, lo, hi, color=GREEN, alpha=0.15, label='95% band if consistent')
+            ax.semilogy(tc, np.maximum(check.nees_attitude, 1e-3), color=PURPLE, linewidth=0.6, label='NEES')
+            ax.axhline(3.0, color=TEXT, linewidth=0.8, linestyle='--', label='expected mean (3)')
+            self._legend(ax, ncol=3, loc='upper right')
+
+        ax = axes[-1]
         self._style(ax, 'Sensor availability (gaps = no valid reading)', '')
         names = [k[:-len('.valid')] for k in result.sensor_hist if k.endswith('.valid')]
         for i, name in enumerate(names):
@@ -407,6 +452,97 @@ class VisualizationPanel(ttk.Frame):
         self._legend(axes[1], loc='upper left')
         axes[-1].set_xlabel('Time (min)', color=TEXT, fontsize=7)
         self._dist_canvas.draw()
+
+    def _maybe_update_calibration(self):
+        """Fit the ground calibration only when its page is showing: it evaluates IGRF at every sample."""
+        if self._cal_stale and self._result is not None and \
+                self._plot_nb.select() == str(self._cal_page):
+            self._cal_stale = False
+            self._update_calibration_plots(self._result)
+
+    def _update_calibration_plots(self, result: SimResult):
+        """Ground calibration fitted on the first 60% of the run, graded against truth on the rest."""
+        from ..ground import downlink
+        from ..ground.gyro import calibrate_gyro
+        from ..ground.magnetometer import calibrate_magnetometer
+        fig = self._cal_fig
+        fig.clear()
+        d = downlink(result)
+        n = len(result.t)
+        fit = np.arange(n) < 0.6 * n
+        mag = gyro = None
+        notes = []
+        if d.mag_B is not None:
+            try:
+                mag = calibrate_magnetometer(d, mask=fit)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                notes.append(f'Magnetometer: {e}')
+        else:
+            notes.append('Magnetometer: no telemetry (no enabled magnetometer)')
+        if d.gyro is not None and d.star_q is not None:
+            try:
+                gyro = calibrate_gyro(d, mask=fit)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                notes.append(f'Gyro: {e}')
+        else:
+            notes.append('Gyro: needs gyro and star-tracker telemetry')
+        if mag is None and gyro is None:
+            fig.text(0.5, 0.5, 'Nothing to calibrate in this run:\n' + '\n'.join(notes) +
+                     "\n\nTry the scenario 'Calibration pass: maneuver for ground calibration'.",
+                     ha='center', va='center', color=TEXT, fontsize=9)
+            self._cal_canvas.draw()
+            return
+
+        t = result.t / 60.0
+        axes = fig.subplots(3, 1, gridspec_kw={'height_ratios': [2, 2, 1.4]})
+        fig.subplots_adjust(hspace=0.5, left=0.17, right=0.97, top=0.95, bottom=0.04)
+        held_out = t[~fit][0] if (~fit).any() else t[-1]
+        lines = ['Fit on the first 60% of the telemetry,', 'graded on the rest against simulation truth.']
+        sigma3 = lambda x: float(np.nanpercentile(x[~fit], 99.73))
+
+        ax = axes[0]
+        self._style(ax, 'Magnetometer error vs true field', 'nT')
+        if mag is not None:
+            raw = np.linalg.norm(d.mag_B - result.B_body_hist, axis=1) * 1e9
+            cal = np.linalg.norm(mag.apply(d.mag_B) - result.B_body_hist, axis=1) * 1e9
+            ax.semilogy(t, raw, color=RED, linewidth=0.8, label='as measured')
+            ax.semilogy(t, cal, color=GREEN, linewidth=0.8, label='calibrated')
+            name = next(k for k, v in result.sensor_kinds.items() if v == 'magnetometer')
+            true_b = result.sensor_errors[name]['mag_hard_iron'] * 1e9
+            lines.append(f'Magnetometer 3σ: {sigma3(raw):.0f} → {sigma3(cal):.0f} nT (ADCS-011 ≤ 300)')
+            lines.append(f'    hard iron fit {np.round(mag.b * 1e9).astype(int)} nT')
+            lines.append(f'    hard iron true {np.round(true_b).astype(int)} nT')
+            if not mag.aligned:
+                lines.append('    no star-tracker attitude: axis rotation not fitted')
+        ax.axvline(held_out, color=TEXT, linewidth=0.8, linestyle='--', label='fit | graded')
+        self._legend(ax, ncol=3, loc='upper right')
+
+        ax = axes[1]
+        self._style(ax, 'Gyro rate error vs true rate', 'deg/s')
+        if gyro is not None:
+            raw = np.degrees(np.linalg.norm(d.gyro - result.omega_hist, axis=1))
+            cal = np.degrees(np.linalg.norm(gyro.apply(d.gyro) - result.omega_hist, axis=1))
+            ax.semilogy(t, raw, color=RED, linewidth=0.6, label='as measured')
+            ax.semilogy(t, cal, color=GREEN, linewidth=0.6, label='calibrated (pass-average bias removed)')
+            name = next(k for k, v in result.sensor_kinds.items() if v == 'imu')
+            K_true = result.sensor_errors[name]['gyro_K']
+            sf_fit, sf_true = gyro.decompose()[1], _polar_scale(K_true)
+            lines.append(f'Gyro worst K element: {np.abs(K_true - np.eye(3)).max() * 100:.2f}% → '
+                         f'{np.abs(gyro.K - K_true).max() * 100:.3f}% (ADCS-012 ≤ 0.1%)')
+            lines.append(f'    {gyro.n_pairs} star-tracker rate pairs, {np.degrees(gyro.rate_rms):.2f} °/s RMS')
+            lines.append(f'    scale factors fit {np.round(sf_fit * 100, 2)} %')
+            lines.append(f'    scale factors true {np.round(sf_true * 100, 2)} %')
+        ax.axvline(held_out, color=TEXT, linewidth=0.8, linestyle='--')
+        ax.set_xlabel('Time (min)', color=TEXT, fontsize=7)
+        self._legend(ax, ncol=3, loc='upper right')
+
+        axes[2].axis('off')
+        for ax in axes[:2]:
+            lo, hi = ax.get_ylim()
+            ax.set_ylim(lo, hi * 30)                          # a spare decade and a half for the legend
+        axes[2].text(-0.12, 1.0, '\n'.join(lines + notes), va='top', ha='left', color=TEXT, fontsize=6.5,
+                     linespacing=1.4, transform=axes[2].transAxes)
+        self._cal_canvas.draw()
 
     def _update_plots(self, result: SimResult, bands: dict):
         """Update all time-series plots from simulation result."""
@@ -493,6 +629,8 @@ class VisualizationPanel(ttk.Frame):
         self._update_sensor_plots(result)
         self._update_actuator_plots(result)
         self._update_disturbance_plots(result)
+        self._cal_stale = True
+        self._maybe_update_calibration()
         self._update_3d(0)
 
     def _update_3d(self, idx: int):

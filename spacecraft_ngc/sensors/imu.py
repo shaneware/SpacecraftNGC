@@ -14,6 +14,13 @@ Gyroscope error sources (what causes them → what they do to control):
     value with 1σ = the datasheet bias instability and a correlation time τ.
     This is why estimators (e.g. an MEKF) estimate the bias continuously.
   • Range — readings clip at the full-scale rate.
+  • Scale-factor error and axis non-orthogonality — each axis reads a slightly
+    wrong multiple of the true rate, and the three sensing axes are not quite
+    perpendicular: ω_meas = (I + M) R_mis ω + bias.  They are stable for years,
+    so they are calibrated on the ground from telemetry (ground/gyro.py), unlike
+    the bias, which changes every power cycle and is estimated onboard (MEKF).
+    Zero by default: the default suite models calibrated sensors, and the
+    calibration scenario turns them on at datasheet size.
 
 Accelerometer: in orbit everything free-falls together, so gravity is NOT
 sensed.  It measures only (1) non-gravitational forces on the bus — drag, about
@@ -53,6 +60,10 @@ class IMU(Sensor):
     gyro_range_deg_s: float = param(125.0, 'Gyro range (±°/s)')
     accel_vrw_mps_rthr: float = param(0.04, 'Accel VRW (m/s/√hr)')
     accel_bias_instability_ug: float = param(26.5, 'Accel bias instability (µg)')
+    gyro_scale_factor_pct: float = param(0.0, 'Gyro scale-factor error 1σ (%)',
+                                         hint='  ← per axis; 0 = calibrated')
+    gyro_nonorthogonality_deg: float = param(0.0, 'Gyro axis non-orthogonality 1σ (°)',
+                                             hint='  ← axis-to-axis; 0 = calibrated')
 
     @classmethod
     def from_datasheet(cls, product: str, mount: Mount, name='IMU', rate_hz=10.0):
@@ -82,6 +93,12 @@ class _IMURun(SensorRun):
             self.accel_bias = rng.normal(0.0, self.accel_bias_sigma, 3)
         else:
             self.turn_on = self.drift = self.accel_bias = np.zeros(3)
+        self.M = np.zeros((3, 3))          # scale factor (diagonal) + non-orthogonality (off-diagonal)
+        if full_errors and s.gyro_scale_factor_pct:
+            self.M += np.diag(rng.normal(0.0, s.gyro_scale_factor_pct / 100.0, 3))
+        if full_errors and s.gyro_nonorthogonality_deg:
+            self.M += (1 - np.eye(3)) * rng.normal(0.0, np.radians(s.gyro_nonorthogonality_deg), (3, 3))
+        self.K = (np.eye(3) + self.M) @ self.R_mis    # body rate -> measured rate, before bias and noise
 
     @property
     def gyro_bias(self) -> np.ndarray:
@@ -93,7 +110,7 @@ class _IMURun(SensorRun):
             decay = np.exp(-dt / s.gyro_bias_tau_s)
             self.drift = decay * self.drift + self.bias_sigma * np.sqrt(1 - decay**2) * rng.standard_normal(3)
         rate_limit = s.gyro_range_deg_s * DEG
-        omega = np.clip(self.R_mis @ truth.omega + self.gyro_bias
+        omega = np.clip(self.K @ truth.omega + self.gyro_bias
                         + self.arw * np.sqrt(s.rate_hz) * rng.standard_normal(3), -rate_limit, rate_limit)
 
         p = s.mount.position
@@ -104,3 +121,6 @@ class _IMURun(SensorRun):
 
     def truth_channels(self) -> dict:
         return {'gyro_bias': self.gyro_bias.copy()}
+
+    def constant_errors(self) -> dict:
+        return {'gyro_K': self.K.copy(), 'gyro_turn_on_bias': self.turn_on.copy()}
