@@ -10,6 +10,9 @@ import numpy as np
 
 
 MAX_WHEELS = 6   # Most reaction wheels the interface can carry
+WHEEL_AXES = 18   # 3 × MAX_WHEELS: one spin axis (x y z) per wheel
+IGRF_NMAX = 13   # Highest degree of the onboard geomagnetic model
+IGRF_COEFFS = 196   # (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m
 
 
 class KnowledgeSource(IntEnum):
@@ -36,6 +39,217 @@ class KnowledgeSource(IntEnum):
 
 
 _KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only')
+
+
+class EstimatorKind(IntEnum):
+    """Which estimator the flight software runs"""
+    PERFECT = 0
+    RATE_FROM_GYRO = 1
+    MEKF = 2
+
+    @property
+    def label(self) -> str:
+        return _ESTIMATORKIND_LABELS[self]
+
+
+_ESTIMATORKIND_LABELS = ('perfect knowledge (simulation truth)', 'sensor feedback, rate from gyro', 'MEKF: attitude and gyro bias')
+
+
+class VectorMethod(IntEnum):
+    """How rate-from-gyro turns the Sun and field vectors into an attitude"""
+    QUEST = 0
+    TRIAD = 1
+
+    @property
+    def label(self) -> str:
+        return _VECTORMETHOD_LABELS[self]
+
+
+_VECTORMETHOD_LABELS = ('QUEST', 'TRIAD')
+
+
+class FieldModelKind(IntEnum):
+    """The onboard geomagnetic model the estimators use as a reference"""
+    IGRF = 0
+    FIXED_DIPOLE = 1
+
+    @property
+    def label(self) -> str:
+        return _FIELDMODELKIND_LABELS[self]
+
+
+_FIELDMODELKIND_LABELS = ('IGRF from the uplinked coefficients', 'tilted dipole fixed in ECI (legacy)')
+
+
+class ControlLawKind(IntEnum):
+    """Which control law the flight software runs"""
+    FREE_TUMBLE = 0
+    BDOT = 1
+    RATE_DAMPING = 2
+    PD_MAGNETIC = 3
+    PD_WHEELS = 4
+    CAL_MANEUVER = 5
+
+    @property
+    def label(self) -> str:
+        return _CONTROLLAWKIND_LABELS[self]
+
+
+_CONTROLLAWKIND_LABELS = ('no control', 'B-dot detumbling', 'gyro rate damping', 'PD pointing, magnetorquers', 'PD pointing, reaction wheels, magnetic momentum dumping', 'calibration maneuver, reaction wheels')
+
+
+class InitStatus(IntEnum):
+    """Result of loading a flight parameter table"""
+    OK = 0
+    BAD_PERIOD = 1
+    BAD_ENUM = 2
+    TOO_MANY_WHEELS = 3
+    BAD_IGRF_DEGREE = 4
+
+    @property
+    def label(self) -> str:
+        return _INITSTATUS_LABELS[self]
+
+
+_INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX')
+
+
+_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???ddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddd')
+
+
+@dataclass
+class FswParams:
+    """The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains."""
+    MSG_ID: ClassVar[int] = 5
+    WIRE_SIZE: ClassVar[int] = 3541
+
+    dt: float = 0.0   # Control period: time between steps [s]
+    epoch_jd: float = 0.0   # Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
+    inertia: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Spacecraft inertia, body axes, row by row [kg·m²]
+    n_wheels: int = 0   # Wheels fitted
+    wheel_axes: np.ndarray = field(default_factory=lambda: np.zeros(18))   # Unit spin axis of each wheel, body axes, wheel by wheel
+    estimator: EstimatorKind = EstimatorKind.PERFECT   # Estimator to run
+    use_gyro: bool = False   # Rate from gyro: rate feedback from the gyro (else truth)
+    use_magnetometer: bool = False   # Rate from gyro: field feedback from the magnetometer (else truth)
+    use_star_tracker: bool = False   # Rate from gyro: attitude from the star tracker
+    use_vector_method: bool = False   # Rate from gyro: attitude from the Sun and field vectors
+    vector_method: VectorMethod = VectorMethod.QUEST   # Rate from gyro: vector attitude method
+    mekf_use_star: bool = False   # MEKF: update from the star tracker (false also when none is fitted)
+    mekf_use_sun: bool = False   # MEKF: update from the sun sensor
+    mekf_use_mag: bool = False   # MEKF: update from the magnetometer
+    mekf_sigma_v: float = 0.0   # MEKF: gyro rate-noise density [rad/√s]
+    mekf_sigma_u: float = 0.0   # MEKF: gyro bias random-walk density [rad/s/√s]
+    mekf_bias_var0: float = 0.0   # MEKF: initial bias variance per axis [rad²/s²]
+    mekf_R_star: np.ndarray = field(default_factory=lambda: np.zeros(9))   # MEKF: star-tracker attitude noise covariance, body axes, row by row [rad²]
+    mekf_sun_sigma: float = 0.0   # MEKF: sun-sensor direction error, 1σ [rad]
+    mekf_mag_sigma: float = 0.0   # MEKF: magnetometer direction error per axis, 1σ [rad]
+    field_model: FieldModelKind = FieldModelKind.IGRF   # Onboard reference field model
+    igrf_nmax: int = 0   # Degree of the onboard IGRF (at most IGRF_NMAX)
+    igrf_g: np.ndarray = field(default_factory=lambda: np.zeros(196))   # Schmidt semi-normalized g(n, m) at the epoch [nT]
+    igrf_h: np.ndarray = field(default_factory=lambda: np.zeros(196))   # Schmidt semi-normalized h(n, m) at the epoch [nT]
+    control: ControlLawKind = ControlLawKind.FREE_TUMBLE   # Control law to run
+    ctrl_kp: float = 0.0   # Proportional gain (PD laws) [N·m]
+    ctrl_kd: float = 0.0   # Derivative gain (PD laws, calibration maneuver) [N·m·s]
+    ctrl_gain: float = 0.0   # B-dot k (A·m²·s/T), rate-damping k (N·m·s) or momentum-dump k (1/s) [law-specific]
+    ctrl_m_max: float = 0.0   # Dipole limit [A·m²]
+    ctrl_rate: float = 0.0   # Wheel PD slew-rate limit, or calibration-maneuver rate amplitude [rad/s]
+    ctrl_period: float = 0.0   # Calibration-maneuver base period [s]
+
+    def pack(self) -> bytes:
+        return _FSWPARAMS.pack(
+            self.dt,
+            self.epoch_jd,
+            *self.inertia,
+            self.n_wheels,
+            *self.wheel_axes,
+            int(self.estimator),
+            self.use_gyro,
+            self.use_magnetometer,
+            self.use_star_tracker,
+            self.use_vector_method,
+            int(self.vector_method),
+            self.mekf_use_star,
+            self.mekf_use_sun,
+            self.mekf_use_mag,
+            self.mekf_sigma_v,
+            self.mekf_sigma_u,
+            self.mekf_bias_var0,
+            *self.mekf_R_star,
+            self.mekf_sun_sigma,
+            self.mekf_mag_sigma,
+            int(self.field_model),
+            self.igrf_nmax,
+            *self.igrf_g,
+            *self.igrf_h,
+            int(self.control),
+            self.ctrl_kp,
+            self.ctrl_kd,
+            self.ctrl_gain,
+            self.ctrl_m_max,
+            self.ctrl_rate,
+            self.ctrl_period,
+        )
+
+    @classmethod
+    def unpack(cls, data: bytes) -> 'FswParams':
+        v = _FSWPARAMS.unpack(data)
+        return cls(
+            dt=v[0],
+            epoch_jd=v[1],
+            inertia=np.array(v[2:11]),
+            n_wheels=v[11],
+            wheel_axes=np.array(v[12:30]),
+            estimator=EstimatorKind(v[30]),
+            use_gyro=v[31],
+            use_magnetometer=v[32],
+            use_star_tracker=v[33],
+            use_vector_method=v[34],
+            vector_method=VectorMethod(v[35]),
+            mekf_use_star=v[36],
+            mekf_use_sun=v[37],
+            mekf_use_mag=v[38],
+            mekf_sigma_v=v[39],
+            mekf_sigma_u=v[40],
+            mekf_bias_var0=v[41],
+            mekf_R_star=np.array(v[42:51]),
+            mekf_sun_sigma=v[51],
+            mekf_mag_sigma=v[52],
+            field_model=FieldModelKind(v[53]),
+            igrf_nmax=v[54],
+            igrf_g=np.array(v[55:251]),
+            igrf_h=np.array(v[251:447]),
+            control=ControlLawKind(v[447]),
+            ctrl_kp=v[448],
+            ctrl_kd=v[449],
+            ctrl_gain=v[450],
+            ctrl_m_max=v[451],
+            ctrl_rate=v[452],
+            ctrl_period=v[453],
+        )
+
+
+_FSWINITRESULT = struct.Struct('<B')
+
+
+@dataclass
+class FswInitResult:
+    """The flight software's answer to FswParams: whether it accepted the table."""
+    MSG_ID: ClassVar[int] = 6
+    WIRE_SIZE: ClassVar[int] = 1
+
+    status: InitStatus = InitStatus.OK   # OK, or the first problem found in the table
+
+    def pack(self) -> bytes:
+        return _FSWINITRESULT.pack(
+            int(self.status),
+        )
+
+    @classmethod
+    def unpack(cls, data: bytes) -> 'FswInitResult':
+        v = _FSWINITRESULT.unpack(data)
+        return cls(
+            status=InitStatus(v[0]),
+        )
 
 
 _SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??ddddBdddddddddddddddddddddd')

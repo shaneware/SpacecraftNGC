@@ -22,6 +22,8 @@ def unpack_covariance(cov21: np.ndarray) -> np.ndarray:
 class FswTarget(Protocol):
     def step(self, frame: SensorFrame, command: GroundCommand) -> tuple[ActuatorCommand, Telemetry]: ...
 
+    def close(self) -> None: ...          # release the target (a C++ process); called once after the run
+
 
 class PythonFsw:
     """Reference flight software: the run's estimator and control law, at a fixed period."""
@@ -55,6 +57,9 @@ class InProcess:
     def step(self, frame, command):
         return self.fsw.step(frame, command)
 
+    def close(self):
+        pass
+
 
 class WireLoopback:
     """Every message packed to bytes and unpacked on the far side, as on a serial or UDP link."""
@@ -67,11 +72,20 @@ class WireLoopback:
                                              GroundCommand.unpack(command.pack()))
         return ActuatorCommand.unpack(actuators.pack()), Telemetry.unpack(telemetry.pack())
 
+    def close(self):
+        pass
+
+
+def _cpp(cfg):
+    from .cpp import CppProcess         # here: cpp imports the uplink, which imports the estimators
+    return CppProcess(cfg)
+
 
 # key -> (label, factory(cfg) -> FswTarget)
 FSW_TARGETS: dict[str, tuple[str, Callable]] = {
     'python': ('Python, in process', lambda cfg: InProcess(PythonFsw(cfg))),
     'python_wire': ('Python, through the wire format (byte loopback)', lambda cfg: WireLoopback(PythonFsw(cfg))),
+    'cpp': ('C++, separate process over pipes (WSL on Windows)', _cpp),
 }
 
 

@@ -2,6 +2,7 @@
 /.claude/
 /.idea
 /docs/
+/design/
 /verify-artifacts/
 __pycache__/
 SpacecraftNGC_FeaturePlanning.txt

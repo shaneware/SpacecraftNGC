@@ -677,6 +677,10 @@ from .estimation_topics import ESTIMATION_TOPICS  # noqa: E402  (MEKF, observabi
 
 TOPICS.update(ESTIMATION_TOPICS)
 
+from .cpp_topics import CPP_TOPICS  # noqa: E402  (C++ for flight software)
+
+TOPICS.update(CPP_TOPICS)
+
 
 def get_topic_list() -> list[tuple[str, str, str]]:
     """Return list of (key, icon, title) for all topics."""

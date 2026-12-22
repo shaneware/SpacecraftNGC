@@ -13,12 +13,16 @@
 #   enum → 1 byte holding the value's index.
 # `count` makes a fixed-length array; it may name a constant.
 #
-# Each step the simulation sends SensorFrame and GroundCommand; the FSW answers with
-# ActuatorCommand and Telemetry.  Fixed sizes mean the same bytes can cross a
-# function call, a C++ binding, or a UDP/serial link to a Raspberry Pi.
+# At start the simulation sends FswParams once: the flight parameter table.  Each step
+# it sends SensorFrame and GroundCommand; the FSW answers with ActuatorCommand and
+# Telemetry.  Fixed sizes mean the same bytes can cross a function call, a pipe to a
+# separate process, or a UDP/serial link to a Raspberry Pi.
 
 [constants]
 MAX_WHEELS = { value = 6, doc = "Most reaction wheels the interface can carry" }
+WHEEL_AXES = { value = 18, doc = "3 × MAX_WHEELS: one spin axis (x y z) per wheel" }
+IGRF_NMAX = { value = 13, doc = "Highest degree of the onboard geomagnetic model" }
+IGRF_COEFFS = { value = 196, doc = "(IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m" }
 
 [enums.KnowledgeSource]
 doc = "Where an estimated quantity came from"
@@ -38,6 +42,95 @@ values = [
   ["MEKF_SUN", "MEKF: sun sensor update"],
   ["MEKF_MAG", "MEKF: magnetometer only"],
   ["MEKF_GYRO", "MEKF: gyro propagation only"],
+]
+
+[enums.EstimatorKind]
+doc = "Which estimator the flight software runs"
+values = [
+  ["PERFECT", "perfect knowledge (simulation truth)"],
+  ["RATE_FROM_GYRO", "sensor feedback, rate from gyro"],
+  ["MEKF", "MEKF: attitude and gyro bias"],
+]
+
+[enums.VectorMethod]
+doc = "How rate-from-gyro turns the Sun and field vectors into an attitude"
+values = [
+  ["QUEST", "QUEST"],
+  ["TRIAD", "TRIAD"],
+]
+
+[enums.FieldModelKind]
+doc = "The onboard geomagnetic model the estimators use as a reference"
+values = [
+  ["IGRF", "IGRF from the uplinked coefficients"],
+  ["FIXED_DIPOLE", "tilted dipole fixed in ECI (legacy)"],
+]
+
+[enums.ControlLawKind]
+doc = "Which control law the flight software runs"
+values = [
+  ["FREE_TUMBLE", "no control"],
+  ["BDOT", "B-dot detumbling"],
+  ["RATE_DAMPING", "gyro rate damping"],
+  ["PD_MAGNETIC", "PD pointing, magnetorquers"],
+  ["PD_WHEELS", "PD pointing, reaction wheels, magnetic momentum dumping"],
+  ["CAL_MANEUVER", "calibration maneuver, reaction wheels"],
+]
+
+[enums.InitStatus]
+doc = "Result of loading a flight parameter table"
+values = [
+  ["OK", "accepted"],
+  ["BAD_PERIOD", "control period not positive"],
+  ["BAD_ENUM", "an enum byte outside its range"],
+  ["TOO_MANY_WHEELS", "more wheels than MAX_WHEELS"],
+  ["BAD_IGRF_DEGREE", "IGRF degree outside 1 to IGRF_NMAX"],
+]
+
+[[message]]
+name = "FswParams"
+id = 5
+doc = "The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains."
+fields = [
+  { name = "dt", type = "f64", unit = "s", doc = "Control period: time between steps" },
+  { name = "epoch_jd", type = "f64", unit = "day", doc = "Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle" },
+  { name = "inertia", type = "f64", count = 9, unit = "kg·m²", doc = "Spacecraft inertia, body axes, row by row" },
+  { name = "n_wheels", type = "u8", unit = "-", doc = "Wheels fitted" },
+  { name = "wheel_axes", type = "f64", count = "WHEEL_AXES", unit = "-", doc = "Unit spin axis of each wheel, body axes, wheel by wheel" },
+  { name = "estimator", type = "EstimatorKind", doc = "Estimator to run" },
+  { name = "use_gyro", type = "bool", doc = "Rate from gyro: rate feedback from the gyro (else truth)" },
+  { name = "use_magnetometer", type = "bool", doc = "Rate from gyro: field feedback from the magnetometer (else truth)" },
+  { name = "use_star_tracker", type = "bool", doc = "Rate from gyro: attitude from the star tracker" },
+  { name = "use_vector_method", type = "bool", doc = "Rate from gyro: attitude from the Sun and field vectors" },
+  { name = "vector_method", type = "VectorMethod", doc = "Rate from gyro: vector attitude method" },
+  { name = "mekf_use_star", type = "bool", doc = "MEKF: update from the star tracker (false also when none is fitted)" },
+  { name = "mekf_use_sun", type = "bool", doc = "MEKF: update from the sun sensor" },
+  { name = "mekf_use_mag", type = "bool", doc = "MEKF: update from the magnetometer" },
+  { name = "mekf_sigma_v", type = "f64", unit = "rad/√s", doc = "MEKF: gyro rate-noise density" },
+  { name = "mekf_sigma_u", type = "f64", unit = "rad/s/√s", doc = "MEKF: gyro bias random-walk density" },
+  { name = "mekf_bias_var0", type = "f64", unit = "rad²/s²", doc = "MEKF: initial bias variance per axis" },
+  { name = "mekf_R_star", type = "f64", count = 9, unit = "rad²", doc = "MEKF: star-tracker attitude noise covariance, body axes, row by row" },
+  { name = "mekf_sun_sigma", type = "f64", unit = "rad", doc = "MEKF: sun-sensor direction error, 1σ" },
+  { name = "mekf_mag_sigma", type = "f64", unit = "rad", doc = "MEKF: magnetometer direction error per axis, 1σ" },
+  { name = "field_model", type = "FieldModelKind", doc = "Onboard reference field model" },
+  { name = "igrf_nmax", type = "u8", unit = "-", doc = "Degree of the onboard IGRF (at most IGRF_NMAX)" },
+  { name = "igrf_g", type = "f64", count = "IGRF_COEFFS", unit = "nT", doc = "Schmidt semi-normalized g(n, m) at the epoch" },
+  { name = "igrf_h", type = "f64", count = "IGRF_COEFFS", unit = "nT", doc = "Schmidt semi-normalized h(n, m) at the epoch" },
+  { name = "control", type = "ControlLawKind", doc = "Control law to run" },
+  { name = "ctrl_kp", type = "f64", unit = "N·m", doc = "Proportional gain (PD laws)" },
+  { name = "ctrl_kd", type = "f64", unit = "N·m·s", doc = "Derivative gain (PD laws, calibration maneuver)" },
+  { name = "ctrl_gain", type = "f64", unit = "law-specific", doc = "B-dot k (A·m²·s/T), rate-damping k (N·m·s) or momentum-dump k (1/s)" },
+  { name = "ctrl_m_max", type = "f64", unit = "A·m²", doc = "Dipole limit" },
+  { name = "ctrl_rate", type = "f64", unit = "rad/s", doc = "Wheel PD slew-rate limit, or calibration-maneuver rate amplitude" },
+  { name = "ctrl_period", type = "f64", unit = "s", doc = "Calibration-maneuver base period" },
+]
+
+[[message]]
+name = "FswInitResult"
+id = 6
+doc = "The flight software's answer to FswParams: whether it accepted the table."
+fields = [
+  { name = "status", type = "InitStatus", doc = "OK, or the first problem found in the table" },
 ]
 
 [[message]]
