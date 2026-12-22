@@ -178,7 +178,7 @@ python -m spacecraft_ngc.fsw.back_to_back
 python -m unittest discover -s tests
 ```
 
-The C++ needs g++ (C++20) on Linux, or inside WSL on Windows. CMake and Ninja are installed per user without root if missing (`fsw_cpp/tools/setup_wsl_tools.sh`). The build goes to `~/.cache/spacecraftngc/fsw_cpp-build` in the Linux file system. Tests that need the C++ are skipped when it can't be built.
+[CPP_FLIGHT_SOFTWARE.md](CPP_FLIGHT_SOFTWARE.md) is the guide to the C++: setup, running it from the GUI, the command line and Python, changing it, and troubleshooting. The C++ needs g++ (C++20) on Linux, or inside WSL on Windows. CMake and Ninja are installed per user without root if missing (`fsw_cpp/tools/setup_wsl_tools.sh`). The build goes to `~/.cache/spacecraftngc/fsw_cpp-build` in the Linux file system. Tests that need the C++ are skipped when it can't be built.
 
 ## Project layout
 
@@ -199,6 +199,7 @@ spacecraft_ngc/
   catalog.py                  datasheet values with sources
   education/                  Learn topics and quizzes
   gui/                        the Tkinter application
+CPP_FLIGHT_SOFTWARE.md        guide to building, running and changing the C++ flight software
 fsw_cpp/                      the C++ flight software: CMake project, include/ngc, src, the ngc_fsw process, GoogleTest tests
 tests/                        golden-file, physics, interface, environment and requirement tests
 ```
