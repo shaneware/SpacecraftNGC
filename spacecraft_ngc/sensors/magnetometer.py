@@ -6,7 +6,13 @@ Error sources (cause → effect):
   • Hard-iron bias — permanently magnetized parts near the sensor add a constant
     field.  B-dot sees a constant as zero rate, but attitude determination
     (TRIAD/QUEST) points the wrong way.  Installation dependent: calibrate on orbit.
+  • Soft iron and gain error — permeable metal nearby bends the field, and each
+    axis has its own gain, so the sensor reads (I + S) B with S a symmetric
+    matrix.  A full turn of the bus traces an ellipsoid, not a sphere.
   • Misalignment — the sensor axes are not exactly the body axes.
+  Hard iron, soft iron and misalignment are stable, so they are calibrated from
+  telemetry on the ground (ground/magnetometer.py).  Zero by default: the
+  default suite models a calibrated sensor.
   • Magnetorquer interference — an energized rod is a magnet.  Its dipole field
     at the sensor, B = μ0/4π · (3(m·r̂)r̂ − m)/|r|³, can exceed Earth's field
     (≈ 40 µT for a 0.2 A·m² rod 10 cm away vs ≈ 30 µT geomagnetic).  Real
@@ -47,6 +53,8 @@ class Magnetometer(Sensor):
     noise_nT: float = param(15.0, 'Noise 1σ (nT)')
     hard_iron_nT: float = param(0.0, 'Hard-iron bias (nT)',
                                 hint='  ← nearby magnetized parts; installation dependent')
+    soft_iron_pct: float = param(0.0, 'Soft-iron and gain error 1σ (%)',
+                                 hint='  ← symmetric distortion; installation dependent')
     sees_rods: bool = param(False, 'Sampled while rods are on')
 
     @classmethod
@@ -66,6 +74,11 @@ class _MagRun(SensorRun):
             self.hard_iron = s.hard_iron_nT * 1e-9 * direction / np.linalg.norm(direction)
         else:
             self.hard_iron = np.zeros(3)
+        S = np.zeros((3, 3))
+        if full_errors and s.soft_iron_pct:
+            S = rng.normal(0.0, s.soft_iron_pct / 100.0, (3, 3))
+            S = (S + S.T) / 2.0
+        self.A = (np.eye(3) + S) @ self.R_mis       # body field -> measured field, before bias and noise
 
     def measure(self, truth: Truth, dt: float) -> Reading:
         s = self.sensor
@@ -74,5 +87,8 @@ class _MagRun(SensorRun):
             p = s.mount.position
             B = B + sum((dipole_field(m, p - pos) for pos, m in truth.rod_dipoles), np.zeros(3))
         if self.full_errors:
-            B = self.R_mis @ B + self.hard_iron
+            B = self.A @ B + self.hard_iron
         return Reading(truth.t, {'B': B + self.rng.standard_normal(3) * (s.noise_nT * 1e-9)})
+
+    def constant_errors(self) -> dict:
+        return {'mag_A': self.A.copy(), 'mag_hard_iron': self.hard_iron.copy()}

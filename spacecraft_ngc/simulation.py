@@ -36,7 +36,7 @@ from .physics.magnetorquer    import MagnetorquerAssembly
 from .physics.reaction_wheel  import WheelAssembly
 from .control.laws      import ControlLaw, BdotDetumble
 from .fsw.messages      import MAX_WHEELS, GroundCommand, SensorFrame, Telemetry
-from .fsw.runtime       import start_fsw
+from .fsw.runtime       import start_fsw, unpack_covariance
 from .sensors           import Truth, default_sensors
 from .utils.frames      import sun_vector_eci, solar_power_fraction, in_eclipse
 from .utils.quaternions import cross3, quat_normalize, quat_rotate_inv, quat_to_dcm, attitude_error_angle_deg
@@ -129,6 +129,10 @@ class SimResult:
     knowledge_error_deg: np.ndarray = field(default_factory=lambda: np.zeros(0))
     q_source_hist:   list = field(default_factory=list)
     omega_source_hist: list = field(default_factory=list)
+    bias_est_hist:   np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))   # estimated gyro bias
+    cov_hist:        np.ndarray = field(default_factory=lambda: np.zeros((0, 6, 6)))  # NaN: no covariance
+    nis_hist:        np.ndarray = field(default_factory=lambda: np.zeros(0))
+    nis_dof_hist:    np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
 
     disturbance_hist: dict = field(default_factory=dict)   # disturbance key -> (n, 3) torque, body (N·m)
 
@@ -136,6 +140,8 @@ class SimResult:
     # '<name>.valid' -> (n,) bool, '<name>.<hidden state>' -> (n, k) e.g. true gyro bias
     sensor_hist: dict = field(default_factory=dict)
     unavailable_reasons: dict = field(default_factory=dict)   # sensor name -> {reason: count}
+    sensor_kinds: dict = field(default_factory=dict)          # sensor name -> kind ('imu', ...)
+    sensor_errors: dict = field(default_factory=dict)         # sensor name -> this run's fixed errors (truth)
 
     settling_time_s: float = None   # first settled time per the control law
     control_dt: float = None
@@ -326,6 +332,8 @@ class _Log:
         self.h = z(n_wheels)
         self.angle, self.power, self.eclipse = z(), z(), np.zeros(n, dtype=bool)
         self.q_est, self.omega_est, self.k_err = z(4), z(3), z()
+        self.bias_est, self.cov, self.nis = z(3), np.full((n, 6, 6), np.nan), z()
+        self.nis_dof = np.zeros(n, dtype=int)
         self.q_src, self.w_src = [''] * n, [''] * n
         self.sensors, self.runs, self.n = sensors, runs, n
         self.sensor_hist = {}
@@ -362,6 +370,9 @@ class _Log:
         self.q_est[i], self.omega_est[i] = tlm.q_est, tlm.omega_est
         self.k_err[i] = attitude_error_angle_deg(tlm.q_est, q_true)
         self.q_src[i], self.w_src[i] = tlm.q_source.label, tlm.omega_source.label
+        self.bias_est[i], self.nis[i], self.nis_dof[i] = tlm.bias_est, tlm.nis, tlm.nis_dof
+        if tlm.has_cov:
+            self.cov[i] = unpack_covariance(tlm.cov)
         for s, run in zip(self.sensors, runs):
             reading = self.last[s.name]
             self.sensor_hist[f'{s.name}.valid'][i] = reading is not None and reading.valid
@@ -383,6 +394,9 @@ class _Log:
             angle_error_hist=self.angle, power_hist=self.power, eclipse_hist=self.eclipse,
             q_est_hist=self.q_est, omega_est_hist=self.omega_est, knowledge_error_deg=self.k_err,
             q_source_hist=self.q_src, omega_source_hist=self.w_src,
+            bias_est_hist=self.bias_est, cov_hist=self.cov, nis_hist=self.nis, nis_dof_hist=self.nis_dof,
+            sensor_kinds={s.name: s.kind for s in self.sensors},
+            sensor_errors={s.name: run.constant_errors() for s, run in zip(self.sensors, self.runs)},
             disturbance_hist=self.dist,
             sensor_hist=self.sensor_hist, unavailable_reasons=self.reasons,
             settling_time_s=cfg.control.settling_time(t, self.omega, self.angle),

@@ -330,11 +330,12 @@ SENSOR_TOPICS = {
                     "of view) works only when the Sun is in view and the spacecraft is not in "
                     "eclipse.  TRIAD/QUEST need two directions (Sun + field), so in eclipse "
                     "they have nothing to work with.\n\n"
-                    "Rate-from-gyro uses the raw gyro: it never learns the bias.  The next step "
-                    "is a Multiplicative Extended Kalman Filter (MEKF), which estimates "
-                    "attitude AND gyro bias together, weighting each sensor by its noise.  The "
-                    "estimator registry (estimation.py) is built so an MEKF can be added and "
-                    "compared against this one on the same scenario."
+                    "Rate-from-gyro uses the raw gyro: it never learns the bias.  The MEKF "
+                    "estimator (Control tab) estimates attitude AND gyro bias together, "
+                    "weighting each sensor by its noise.  Run 'Star tracker outages (dead "
+                    "reckoning)' and then 'Star tracker outages with an MEKF': same sensors, "
+                    "3σ knowledge error 77° against 3.6°.  See the topic 'Kalman Filtering on "
+                    "Rotations'."
                 ),
                 "key_points": [
                     "Vector methods need two non-parallel directions at once.",

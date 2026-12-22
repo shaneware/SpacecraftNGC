@@ -32,6 +32,11 @@ Where an estimated quantity came from.
 | 7 | `TRIAD` | TRIAD |
 | 8 | `QUEST` | QUEST |
 | 9 | `DEAD_RECKONING` | dead reckoning |
+| 10 | `GYRO_BIAS_REMOVED` | gyro, estimated bias removed |
+| 11 | `MEKF_STAR` | MEKF: star tracker update |
+| 12 | `MEKF_SUN` | MEKF: sun sensor update |
+| 13 | `MEKF_MAG` | MEKF: magnetometer only |
+| 14 | `MEKF_GYRO` | MEKF: gyro propagation only |
 
 ## `SensorFrame` (id 1, 321 bytes)
 
@@ -78,7 +83,7 @@ What the flight software asks of the actuators this step, body axes.  Hardware m
 | 0 | `dipole` | f64[3] | A·m² | Magnetic dipole requested from the magnetorquers |
 | 24 | `wheel_torque` | f64[3] | N·m | Torque on the bus requested from the reaction wheels |
 
-## `Telemetry` (id 4, 83 bytes)
+## `Telemetry` (id 4, 285 bytes)
 
 What the flight software believes, and where each belief came from.
 
@@ -90,3 +95,8 @@ What the flight software believes, and where each belief came from.
 | 80 | `q_source` | KnowledgeSource | - | Source of q_est |
 | 81 | `omega_source` | KnowledgeSource | - | Source of omega_est |
 | 82 | `B_source` | KnowledgeSource | - | Source of B_est |
+| 83 | `bias_est` | f64[3] | rad/s | Estimated gyro bias (zero if the estimator does not estimate it) |
+| 107 | `has_cov` | bool | - | cov and nis are meaningful (the estimator is a Kalman filter) |
+| 108 | `cov` | f64[21] | rad², rad²/s, rad²/s² | Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row |
+| 276 | `nis` | f64 | - | Normalized innovation squared, summed over this step's measurement updates |
+| 284 | `nis_dof` | u8 | - | Degrees of freedom of nis (0: no update this step) |

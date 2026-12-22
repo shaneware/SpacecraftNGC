@@ -163,7 +163,13 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'step in under 10 ms.',
       'Leaves 90% of the processor for the rest of the flight software.', 'Test', 7),
     R('ADCS-011', 'After on-orbit calibration the magnetometer residual error shall be below 300 nT (3σ).',
-      'Field error turns directly into B-dot and momentum-dump error.', 'Analysis', 2),
+      'Field error turns directly into B-dot and momentum-dump error.', 'Analysis', 2,
+      check='mag_calibration'),
+    R('ADCS-012', 'After ground calibration, every element of the gyro scale-factor and alignment matrix '
+      'shall be known to 0.1% (1e-3).',
+      'A 0.1% error turns a 30° slew into 0.03° of attitude error, which the next star-tracker update '
+      'removes; uncalibrated (0.5%), the same slew costs 0.15°, ten times the knowledge budget.',
+      'Analysis', 2, parent='MIS-002', check='gyro_calibration'),
 
     # ---- Simulation: why the analysis can be believed
     R('SIM-001', 'The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.',
@@ -172,6 +178,11 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'within 0.5%.',
       'Proves the disturbances enter the dynamics correctly, not just that they are computed.',
       'Test', 1, check='sim_impulse'),
+    R('SIM-003', 'The flight attitude estimator shall be statistically consistent: over the reference hold its '
+      'mean attitude NEES shall lie between 0.5 and 2 times its 3 degrees of freedom.',
+      'Knowledge budgets, fault detection and the controller all trust the filter\'s covariance.  An '
+      'overconfident filter ignores good measurements and can diverge without warning.',
+      'Analysis', 2, check='mekf_consistency'),
 )
 del R
 

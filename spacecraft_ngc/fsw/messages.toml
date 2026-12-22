@@ -33,6 +33,11 @@ values = [
   ["TRIAD", "TRIAD"],
   ["QUEST", "QUEST"],
   ["DEAD_RECKONING", "dead reckoning"],
+  ["GYRO_BIAS_REMOVED", "gyro, estimated bias removed"],
+  ["MEKF_STAR", "MEKF: star tracker update"],
+  ["MEKF_SUN", "MEKF: sun sensor update"],
+  ["MEKF_MAG", "MEKF: magnetometer only"],
+  ["MEKF_GYRO", "MEKF: gyro propagation only"],
 ]
 
 [[message]]
@@ -91,4 +96,9 @@ fields = [
   { name = "q_source", type = "KnowledgeSource", doc = "Source of q_est" },
   { name = "omega_source", type = "KnowledgeSource", doc = "Source of omega_est" },
   { name = "B_source", type = "KnowledgeSource", doc = "Source of B_est" },
+  { name = "bias_est", type = "f64", count = 3, unit = "rad/s", doc = "Estimated gyro bias (zero if the estimator does not estimate it)" },
+  { name = "has_cov", type = "bool", doc = "cov and nis are meaningful (the estimator is a Kalman filter)" },
+  { name = "cov", type = "f64", count = 21, unit = "rad², rad²/s, rad²/s²", doc = "Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row" },
+  { name = "nis", type = "f64", unit = "-", doc = "Normalized innovation squared, summed over this step's measurement updates" },
+  { name = "nis_dof", type = "u8", unit = "-", doc = "Degrees of freedom of nis (0: no update this step)" },
 ]

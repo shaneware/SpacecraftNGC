@@ -25,9 +25,15 @@ Estimators:
                   estimated rate from the last fix — errors grow with gyro bias)
     A switch turned off feeds truth for that quantity instead, so you can add
     sensors to the loop one at a time and see what each costs.
+  • MekfEstimator — a multiplicative extended Kalman filter (mekf.py) that
+    estimates attitude and gyro bias together.  It propagates with the gyro and
+    corrects with every star-tracker, sun-sensor and magnetometer sample, each
+    weighted by its datasheet noise.  The bias it learns while the star tracker
+    sees is removed from the gyro, so outages drift far more slowly, and the
+    controller gets the bias-free rate.  It reports its covariance, so its
+    honesty can be checked (consistency.py: NEES and NIS).
 
-To add an estimator (e.g. an MEKF that also estimates gyro bias): subclass
-Estimator, implement `start`, append to ESTIMATORS.
+To add an estimator: subclass Estimator, implement `start`, append to ESTIMATORS.
 """
 
 from dataclasses import dataclass
@@ -35,8 +41,9 @@ from typing import Callable, ClassVar
 
 import numpy as np
 
-from .control.attitude_determination import ATTITUDE_METHODS
+from .control.attitude_determination import ATTITUDE_METHODS, quest_sun_mag
 from .fsw.messages import KnowledgeSource as Src, SensorFrame
+from .mekf import Mekf, vector_attitude_covariance
 from .params import param
 from .physics.geomagnetic import FIELD_MODELS, field_model
 from .sensors.base import small_rotation
@@ -52,6 +59,10 @@ class Knowledge:
     q_source: Src = Src.TRUTH
     omega_source: Src = Src.TRUTH
     B_source: Src = Src.TRUTH
+    bias: np.ndarray = None  # estimated gyro bias (rad/s), if the estimator estimates it
+    P: np.ndarray = None     # 6×6 covariance of [attitude error, bias error], if it keeps one
+    nis: float = 0.0         # normalized innovation squared over this step's updates
+    nis_dof: int = 0
 
 
 # step(frame, dt) -> Knowledge
@@ -125,4 +136,120 @@ class RateFromGyro(Estimator):
         return step
 
 
-ESTIMATORS: tuple[type[Estimator], ...] = (RateFromGyro, PerfectKnowledge)
+DEG = np.pi / 180.0
+ARCSEC = DEG / 3600.0
+
+
+def primary_sensors(cfg) -> dict:
+    """kind -> the first enabled sensor of that kind: the one the simulation puts in the SensorFrame."""
+    out = {}
+    for s in cfg.sensors:
+        if s.enabled:
+            out.setdefault(s.kind, s)
+    return out
+
+
+@dataclass(frozen=True)
+class MekfEstimator(Estimator):
+    key = 'mekf'
+    label = 'MEKF (attitude + gyro bias)'
+    topic = 'kalman_filtering'
+
+    use_star_tracker: bool = param(True, 'Update from star tracker')
+    use_sun_sensor: bool = param(True, 'Update from sun sensor')
+    use_magnetometer: bool = param(True, 'Update from magnetometer')
+    # The onboard field model's error is ~0.08° per axis, but it changes over minutes, not per
+    # sample.  Treated as white at 1 Hz it would count as thousands of independent looks, so it
+    # is inflated: 0.5–1° gives the best knowledge and an honest NEES on the reference hold.
+    mag_sigma_deg: float = param(0.5, 'Magnetometer direction 1σ per axis (°)',
+                                 hint='  ← inflated: the field-model error is correlated in time')
+    process_noise_scale: float = param(1.0, 'Process-noise scale (× σ)',
+                                       hint='  ← 1 = gyro datasheet; 0.1 makes the filter overconfident')
+    measurement_noise_scale: float = param(1.0, 'Measurement-noise scale (× σ)',
+                                           hint='  ← 1 = sensor datasheets')
+    reference_field: str = param('igrf8', 'Onboard field model', choices=tuple(FIELD_MODELS))
+
+    def start(self, cfg) -> EstimatorStep:
+        sensors = primary_sensors(cfg)
+        imu = sensors.get('imu')
+        if imu is None:
+            raise ValueError('The MEKF needs an enabled IMU: it propagates the attitude with the gyro.')
+        dt_ctrl = cfg.steps()[0]
+        # Tuning from the datasheets.  The flight software reads one gyro sample per step, and a
+        # sample's noise is ARW·√f, so over a step the attitude error grows by ARW·√f·dt.
+        arw = imu.gyro_arw_deg_rthr * DEG / 60.0
+        sigma_v = arw * np.sqrt(imu.rate_hz * max(dt_ctrl, 1.0 / imu.rate_hz)) * self.process_noise_scale
+        bias_sigma = imu.gyro_bias_instability_deg_hr * DEG / 3600.0
+        sigma_u = bias_sigma * np.sqrt(2.0 / imu.gyro_bias_tau_s) * self.process_noise_scale
+        P_bias0 = ((imu.gyro_turn_on_bias_deg_s * DEG) ** 2 + bias_sigma ** 2) * np.eye(3)
+        m = self.measurement_noise_scale
+        star, sun = sensors.get('star_tracker'), sensors.get('sun_sensor')
+        if star is not None:
+            bore = star.mount.axis
+            R_star = m ** 2 * ((star.cross_boresight_arcsec * ARCSEC) ** 2 * (np.eye(3) - np.outer(bore, bore))
+                               + (star.roll_arcsec * ARCSEC) ** 2 * np.outer(bore, bore))
+        sun_sigma = m * (sun.accuracy_deg if sun is not None else 1.0) * DEG
+        R_sun = sun_sigma ** 2 / 2 * np.eye(3)          # the sun model's error angle splits over two axes
+        mag_sigma = m * self.mag_sigma_deg * DEG
+        R_mag = mag_sigma ** 2 * np.eye(3)
+        onboard_field = field_model(self.reference_field, cfg.epoch_jd)
+        epoch_jd = cfg.epoch_jd
+        use_star = self.use_star_tracker and star is not None
+        use_sun = self.use_sun_sensor and sun is not None
+        use_mag = self.use_magnetometer and 'magnetometer' in sensors
+        state = {'filter': None, 'omega': None}
+
+        def unit(v):
+            return v / np.linalg.norm(v)
+
+        def step(f: SensorFrame, dt: float) -> Knowledge:
+            if f.imu_valid:
+                state['omega'] = f.imu_omega.copy()
+            omega_g = state['omega'] if state['omega'] is not None else np.zeros(3)
+            if f.mag_valid:
+                B, B_src = f.mag_B, Src.MAGNETOMETER
+            else:
+                B, B_src = f.sim_truth_B, Src.TRUTH_NO_MAGNETOMETER
+            star_ok = use_star and f.star_fresh and f.star_valid
+            sun_ok = use_sun and f.sun_fresh and f.sun_valid
+            mag_ok = use_mag and f.mag_fresh and f.mag_valid
+            kf = state['filter']
+
+            if kf is None:                                  # wait for a first fix
+                if star_ok:
+                    q0, P_att, src = f.star_q, R_star, Src.MEKF_STAR
+                elif sun_ok and mag_ok:
+                    q0 = quest_sun_mag(sun_vector_eci(f.t, epoch_jd), onboard_field(f.gnss_r, f.t), f.sun_s, B)
+                    P_att, src = vector_attitude_covariance([f.sun_s, unit(B)], [sun_sigma, mag_sigma]), Src.MEKF_SUN
+                else:
+                    return Knowledge(f.sim_truth_q, omega_g, B, Src.INITIALIZED_FROM_TRUTH, Src.GYRO, B_src)
+                P0 = np.zeros((6, 6))
+                P0[:3, :3], P0[3:, 3:] = P_att, P_bias0
+                kf = state['filter'] = Mekf(q0, P0, sigma_v, sigma_u)
+                return Knowledge(kf.q.copy(), omega_g - kf.b, B, src, Src.GYRO_BIAS_REMOVED, B_src,
+                                 kf.b.copy(), kf.P.copy())
+
+            omega_prev = state.get('omega_prev')
+            kf.propagate(omega_g if omega_prev is None else omega_prev, dt)
+            nis, dof, src = 0.0, 0, Src.MEKF_GYRO
+            if mag_ok:
+                nis += kf.update_vector(unit(f.mag_B), unit(onboard_field(f.gnss_r, f.t)), R_mag)
+                dof, src = dof + 2, Src.MEKF_MAG
+            if sun_ok:
+                nis += kf.update_vector(unit(f.sun_s), sun_vector_eci(f.t, epoch_jd), R_sun)
+                dof, src = dof + 2, Src.MEKF_SUN
+            if star_ok:
+                nis += kf.update_attitude(f.star_q, R_star)
+                dof, src = dof + 3, Src.MEKF_STAR
+            return Knowledge(kf.q.copy(), omega_g - kf.b, B, src, Src.GYRO_BIAS_REMOVED, B_src,
+                             kf.b.copy(), kf.P.copy(), nis, dof)
+
+        def stepper(f: SensorFrame, dt: float) -> Knowledge:
+            know = step(f, dt)
+            state['omega_prev'] = state['omega']           # held over the next step, as the actuators are
+            return know
+
+        return stepper
+
+
+ESTIMATORS: tuple[type[Estimator], ...] = (RateFromGyro, MekfEstimator, PerfectKnowledge)

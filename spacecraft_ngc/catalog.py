@@ -50,6 +50,9 @@ BCT_NST_SLIDES = 'https://colorado.edu/event/ippw2018/sites/default/files/attach
 STAR_TRACKER_SLEW = 'https://arxiv.org/html/2604.00542v1'
 NSS_SUN = 'https://www.cubesatshop.com/wp-content/uploads/2016/06/NewSpace-Sun-Sensor_6a-1.pdf'
 RWP050_CATALOG = 'https://satnow.com/products/reaction-wheels/blue-canyon-technologies/38-1186-rwp050'
+ADI_ADIS16505_PDF = 'https://www.analog.com/media/en/technical-documentation/data-sheets/adis16505.pdf'
+ADI_ADIS16501_PDF = 'https://www.analog.com/media/en/technical-documentation/data-sheets/adis16501.pdf'
+AERO_VISTA_CAL = 'https://gi.copernicus.org/articles/12/201/2023/'
 NSS_ROD = 'https://www.cubesatshop.com/wp-content/uploads/2016/06/NewSpace-Magnetorquer-Rod_7b.pdf'
 
 
@@ -64,6 +67,10 @@ DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
             'gyro_turn_on_bias_deg_s': Spec(0.1, '°/s', 'class-typical MEMS turn-on bias; replace from datasheet',
                                             'bias repeatability (1σ)', verified=False),
             'accel_bias_instability_ug': Spec(26.5, 'µg', ADI_ADIS16505, 'in-run bias stability, x/y'),
+            'gyro_nonorthogonality_deg': Spec(0.25, '°', ADI_ADIS16505_PDF, 'axis-to-axis misalignment, ±'),
+            'gyro_scale_factor_pct': Spec(0.5, '%', ADI_ADIS16501_PDF,
+                                          'sensitivity error over temperature, 1σ, sibling ADIS16501',
+                                          verified=False),
             'accel_vrw_mps_rthr': Spec(0.04, 'm/s/√hr', 'class-typical MEMS value; not found in sources consulted',
                                        'velocity random walk', verified=False),
         }),
@@ -72,6 +79,10 @@ DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
         summary='3-axis magneto-inductive magnetometer, widely flown on CubeSats.',
         specs={
             'noise_nT': Spec(15.0, 'nT', PNI_RM3100, 'at 200 cycle counts (preliminary datasheet)'),
+            'hard_iron_nT': Spec(3000.0, 'nT', AERO_VISTA_CAL,
+                                 'installation dependent; the AERO/VISTA HMC1053 unit read 4300 nT RMS before calibration',
+                                 verified=False),
+            'soft_iron_pct': Spec(2.0, '%', AERO_VISTA_CAL, 'installation dependent placeholder', verified=False),
             'max_rate_hz': Spec(430.0, 'Hz', PNI_RM3100, 'single-axis, low cycle count'),
         }),
     Datasheet(

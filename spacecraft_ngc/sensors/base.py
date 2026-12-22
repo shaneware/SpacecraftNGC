@@ -132,3 +132,7 @@ class SensorRun:
     def truth_channels(self) -> dict:
         """Hidden error states worth plotting next to the readings (e.g. the true gyro bias)."""
         return {}
+
+    def constant_errors(self) -> dict:
+        """This run's fixed errors (e.g. the gyro's scale and alignment matrix), to grade calibration against."""
+        return {'R_mis': self.R_mis.copy()}

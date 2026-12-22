@@ -19,6 +19,7 @@ import numpy as np
 from .control.laws import CONTROL_LAWS
 from .estimation import ESTIMATORS
 from .buses import BUS_PRESETS, bus_preset
+from .catalog import datasheet
 from .fidelity import FIDELITIES
 from .mission import REFERENCE_MISSION, sun_synchronous_inclination
 from .physics.disturbances import DISTURBANCE_KEYS
@@ -129,6 +130,14 @@ _REF = REFERENCE_MISSION
 REF_ORBIT = {k: getattr(_REF.orbit, k) for k in ('sma_km', 'ecc', 'inc_deg', 'raan_deg', 'argp_deg', 'nu_deg')}
 TIPOFF = [0.0873, -0.0873, 0.0873]     # 5 °/s per axis: the ADCS-001 requirement case
 
+_IMU, _MAG = datasheet('Analog Devices ADIS16505-1'), datasheet('PNI RM3100')
+UNCALIBRATED = {                       # stable errors at datasheet size, as delivered and installed
+    'IMU': {'gyro_scale_factor_pct': _IMU.value('gyro_scale_factor_pct'),
+            'gyro_nonorthogonality_deg': _IMU.value('gyro_nonorthogonality_deg'), 'misalignment_deg': 0.5},
+    'Magnetometer': {'hard_iron_nT': _MAG.value('hard_iron_nT'), 'soft_iron_pct': _MAG.value('soft_iron_pct'),
+                     'misalignment_deg': 1.0},
+}
+
 SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
     Scenario(
         'Post-deployment tumble (B-dot)',
@@ -163,6 +172,14 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
         estimator_params={'use_vector_method': False}, orbit={'nu_deg': 30.0}),
     Scenario(
+        'Star tracker outages with an MEKF',
+        'The same outages, now with an MEKF on the same two sensors (gyro and star tracker).  '
+        'While the tracker sees stars the filter learns the gyro bias, so during outages the '
+        'estimate drifts by noise, not by bias.  Compare knowledge error with the dead-reckoning '
+        'scenario, then turn on the sun-sensor and magnetometer updates (Control tab).',
+        control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
+        estimator_params={'use_sun_sensor': False, 'use_magnetometer': False}, orbit={'nu_deg': 30.0}),
+    Scenario(
         'Wheel saturation and momentum dumping',
         'Wheels start near their 0.05 N·m·s limit.  The magnetorquers dump momentum through '
         'Earth\'s field; watch wheel momentum fall while pointing holds.',
@@ -189,6 +206,23 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         control='pd_wheels', control_params={'k_dump': 0.0}, estimator='perfect', wheels=True,
         omega0_rad_s=[0.0, 0.0, 0.0], orbit={**REF_ORBIT, 'sma_km': 6728.137, 'inc_deg': round(sun_synchronous_inclination(6728.137), 3)},
         epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5480.0, dt_out=5.0),
+    Scenario(
+        f'{_REF.name}: attitude knowledge with an MEKF (ADCS-003)',
+        'The ADCS-003 case: one orbit of inertial hold with the MEKF on every sensor.  The '
+        'Sensors & Estimation page shades the error by which update the filter last used and '
+        'plots NEES and NIS: is the filter as accurate as it claims?  Lower the process-noise '
+        'scale to 0.1 (Control tab) to see an overconfident filter.',
+        control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0),
+    Scenario(
+        'Calibration pass: maneuver for ground calibration',
+        'Uncalibrated sensors at datasheet size (magnetometer hard and soft iron, gyro scale '
+        'factor and axis errors) and a calibration maneuver: the wheels swing the body rates '
+        'about every axis, below the star tracker\'s rate limit.  Open the Calibration '
+        'page: the ground tools fit the magnetometer and gyro from the logged telemetry alone, '
+        'and the plots grade the fit against truth (ADCS-011).',
+        control='cal_maneuver', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], sensors=UNCALIBRATED,
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=2.0),
     Scenario(
         'Larger bus: ESPA-class microsat with CubeSat actuators',
         'A 150 kg bus has ~100× the inertia of the 6U but the same 0.2 A·m² rods: B-dot still '

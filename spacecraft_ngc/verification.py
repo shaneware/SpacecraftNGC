@@ -19,13 +19,15 @@ Mission checks run single nominal cases of the reference mission; dispersions
 import sys
 import time
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Callable, Optional
 
 import numpy as np
 
 from .buses import bus_preset
 from .control.laws import BdotDetumble, PDWheels
-from .estimation import PerfectKnowledge, RateFromGyro
+from .consistency import consistency
+from .estimation import MekfEstimator, PerfectKnowledge
 from .fidelity import FIDELITIES
 from .mission import REFERENCE_MISSION, REQUIREMENTS, REQUIREMENTS_BY_ID, Requirement
 from .physics.magnetorquer import MagnetorquerAssembly, default_rods
@@ -103,18 +105,70 @@ def check_pointing_hold() -> CheckResult:
                        'disturbance feedforward (Phase 5); knowledge error adds to this.')
 
 
+@lru_cache(maxsize=1)
+def _mekf_hold():
+    return _hold(MekfEstimator())
+
+
 def check_knowledge_hold() -> CheckResult:
-    """ADCS-003 (preliminary): knowledge error of rate-from-gyro with the default sensors."""
-    cfg, r = _hold(RateFromGyro())
+    """ADCS-003 (preliminary): knowledge error of the MEKF with the default sensors, over a whole orbit."""
+    cfg, r = _mekf_hold()
     err = _three_sigma(r.knowledge_error_deg)
     sources = np.array(r.q_source_hist)
-    share = ', '.join(f'{src} {np.mean(sources == src) * 100:.0f}% (median {np.median(r.knowledge_error_deg[sources == src]):.2f}°)'
+    share = ', '.join(f'{src} {np.mean(sources == src) * 100:.0f}% (3σ {_three_sigma(r.knowledge_error_deg[sources == src]):.3f}°)'
                       for src in sorted(set(sources), key=lambda x: -np.mean(sources == x)))
     blind = ', '.join(f'{name}: {", ".join(reasons)}' for name, reasons in r.unavailable_reasons.items() if reasons)
     return CheckResult(err <= 0.015, f'{err:.3f}° (3σ knowledge error)',
-                       f'attitude from {share}.  Unavailable: {blind}.  Dead reckoning integrates the '
-                       'uncorrected gyro bias; an MEKF estimates it (Phase 2), and nadir pointing keeps the '
-                       'star tracker off the Earth (Phase 4).')
+                       f'MEKF, last update from {share}.  Unavailable: {blind}.  Star-tracker updates meet '
+                       'the budget; outages are bridged with sun and magnetometer at ~0.15°.  Nadir pointing '
+                       'keeps the tracker off the Earth (Phase 4).')
+
+
+def check_mekf_consistency() -> CheckResult:
+    """SIM-003: the MEKF's attitude NEES averages its 3 degrees of freedom (within a factor of 2)."""
+    cfg, r = _mekf_hold()
+    c = consistency(r)
+    ratio = c.mean_attitude / 3.0
+    return CheckResult(0.5 <= ratio <= 2.0, f'mean NEES {c.mean_attitude:.2f} for 3 dof ({ratio:.2f}×)',
+                       f'{c.verdict()}; {c.in_band * 100:.0f}% of samples inside the 95% χ² band; '
+                       f'NIS {c.nis_per_dof:.2f} per dof.  One run: Monte Carlo NEES arrives with Phase 5.')
+
+
+@lru_cache(maxsize=1)
+def _calibration_pass():
+    """The calibration scenario on the reference spacecraft; fit on the first 60%, grade on the rest."""
+    from .ground import downlink
+    from .scenarios import SCENARIOS
+    cfg = SCENARIOS['Calibration pass: maneuver for ground calibration'].to_config(reference_config())
+    r = _run(cfg)
+    fit = np.arange(len(r.t)) < 0.6 * len(r.t)
+    return r, downlink(r), fit
+
+
+def check_mag_calibration() -> CheckResult:
+    """ADCS-011: magnetometer residual after the two-step ground calibration, on samples it did not see."""
+    from .ground.magnetometer import calibrate_magnetometer
+    r, d, fit = _calibration_pass()
+    cal = calibrate_magnetometer(d, mask=fit)
+    before = np.linalg.norm(d.mag_B - r.B_body_hist, axis=1)[~fit] * 1e9
+    after = np.linalg.norm(cal.apply(d.mag_B) - r.B_body_hist, axis=1)[~fit] * 1e9
+    err, err0 = _three_sigma(after), _three_sigma(before)
+    return CheckResult(err <= 300.0, f'{err:.0f} nT (3σ), from {err0:.0f} nT uncalibrated',
+                       f'ellipsoid fit to |B| from IGRF, then alignment to the star tracker; '
+                       f'{cal.n_samples} samples fitted, graded on the last 40% of the pass')
+
+
+def check_gyro_calibration() -> CheckResult:
+    """ADCS-012: gyro scale-factor and alignment matrix from the calibration maneuver vs the star tracker."""
+    from .ground.gyro import calibrate_gyro
+    r, d, fit = _calibration_pass()
+    imu = next(n for n, k in r.sensor_kinds.items() if k == 'imu')
+    K_true = r.sensor_errors[imu]['gyro_K']
+    cal = calibrate_gyro(d, mask=fit)
+    err, err0 = np.abs(cal.K - K_true).max(), np.abs(K_true - np.eye(3)).max()
+    return CheckResult(err <= 1e-3, f'{err * 100:.3f}% worst element, from {err0 * 100:.2f}% uncalibrated',
+                       f'{cal.n_pairs} star-tracker rate pairs at {np.degrees(cal.rate_rms):.2f} °/s RMS; '
+                       'the residual is mostly gyro bias drift during the pass')
 
 
 def _peak_fraction(cfg, r) -> tuple[float, int]:
@@ -191,6 +245,9 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'detumble': check_detumble,
     'pointing_hold': check_pointing_hold,
     'knowledge_hold': check_knowledge_hold,
+    'mekf_consistency': check_mekf_consistency,
+    'mag_calibration': check_mag_calibration,
+    'gyro_calibration': check_gyro_calibration,
     'momentum_one_orbit': check_momentum_one_orbit,
     'momentum_dumping': check_momentum_dumping,
     'fsw_interface': check_fsw_interface,

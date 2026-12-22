@@ -190,5 +190,51 @@ class PDWheels(ControlLaw):
         return step
 
 
+@dataclass(frozen=True)
+class CalibrationManeuver(ControlLaw):
+    """
+    Sinusoidal body rates about all three axes, driven by the reaction wheels:
+    the excitation a ground gyro calibration needs (ground/gyro.py).
+
+        ω_cmd,i(t) = A·sin(2π t / P_i + φ_i),   P = (1, 1.37, 1.81) × period
+
+    The three periods share no common multiple, so the rate vector sweeps many
+    directions, and it changes faster than the gyro bias drifts, so a fit can
+    tell scale factor from bias.  A free tumble slow enough for the star
+    tracker changes its rates over tens of minutes: too slow.  The rods stay
+    off, so the magnetometer sees only Earth's field.
+
+    Wheel torque: τ = I ω̇_cmd − Kd (ω − ω_cmd) + ω × (Iω + h).
+    """
+    key = 'cal_maneuver'
+    label = 'Calibration maneuver (reaction wheels)'
+    topic = 'ground_calibration'
+
+    rate_deg_s: float = param(0.5, 'Rate amplitude per axis (°/s)',
+                              hint='  ← peak |ω| = √3 × this: keep below the star tracker limit')
+    period_s: float = param(120.0, 'Base period (s)')
+    kd: float = param(1.2e-2, 'Rate-tracking Kd (N·m·s)')
+
+    def start(self, cfg) -> ControlStep:
+        I = cfg.spacecraft.I
+        A = np.radians(self.rate_deg_s)
+        w_freq = 2 * np.pi / (self.period_s * np.array([1.0, 1.37, 1.81]))
+        phase = np.array([0.0, 1.0, 2.0])
+        clock = [0.0]
+
+        def step(inputs: ControlInputs) -> ActuatorCommand:
+            t = clock[0]
+            clock[0] += inputs.dt
+            w_cmd = A * np.sin(w_freq * t + phase)
+            w_dot_cmd = A * w_freq * np.cos(w_freq * t + phase)
+            w, h = inputs.omega, inputs.h_wheels_body
+            tau = I @ w_dot_cmd - self.kd * (w - w_cmd) + np.cross(w, I @ w + h)
+            return ActuatorCommand(dipole=np.zeros(3), wheel_torque=tau)
+        return step
+
+    def settling_time(self, t, omega_hist, angle_err_hist):
+        return None          # a maneuver, not a regulator: nothing settles
+
+
 CONTROL_LAWS: tuple[type[ControlLaw], ...] = (FreeTumble, BdotDetumble, GyroRateDamping,
-                                               PDPointing, PDWheels)
+                                               PDPointing, PDWheels, CalibrationManeuver)

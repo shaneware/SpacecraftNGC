@@ -27,6 +27,11 @@ enum class KnowledgeSource : std::uint8_t {
     TRIAD = 7,  // TRIAD
     QUEST = 8,  // QUEST
     DEAD_RECKONING = 9,  // dead reckoning
+    GYRO_BIAS_REMOVED = 10,  // gyro, estimated bias removed
+    MEKF_STAR = 11,  // MEKF: star tracker update
+    MEKF_SUN = 12,  // MEKF: sun sensor update
+    MEKF_MAG = 13,  // MEKF: magnetometer only
+    MEKF_GYRO = 14,  // MEKF: gyro propagation only
 };
 
 namespace wire {
@@ -155,13 +160,18 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) 
 // What the flight software believes, and where each belief came from.
 struct Telemetry {
     static constexpr std::uint16_t kMsgId = 4;
-    static constexpr std::size_t kWireSize = 83;
+    static constexpr std::size_t kWireSize = 285;
     std::array<double, 4> q_est{};  // Estimated attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_est{};  // Estimated body rate [rad/s]
     std::array<double, 3> B_est{};  // Field the controller used, body axes [T]
     KnowledgeSource q_source{};  // Source of q_est
     KnowledgeSource omega_source{};  // Source of omega_est
     KnowledgeSource B_source{};  // Source of B_est
+    std::array<double, 3> bias_est{};  // Estimated gyro bias (zero if the estimator does not estimate it) [rad/s]
+    bool has_cov{};  // cov and nis are meaningful (the estimator is a Kalman filter)
+    std::array<double, 21> cov{};  // Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row [rad², rad²/s, rad²/s²]
+    double nis{};  // Normalized innovation squared, summed over this step's measurement updates
+    std::uint8_t nis_dof{};  // Degrees of freedom of nis (0: no update this step)
 };
 
 inline void pack(const Telemetry& m, std::uint8_t* out) {
@@ -171,6 +181,11 @@ inline void pack(const Telemetry& m, std::uint8_t* out) {
     wire::put(out, static_cast<std::uint8_t>(m.q_source));
     wire::put(out, static_cast<std::uint8_t>(m.omega_source));
     wire::put(out, static_cast<std::uint8_t>(m.B_source));
+    for (const auto& x : m.bias_est) wire::put(out, x);
+    wire::put(out, m.has_cov);
+    for (const auto& x : m.cov) wire::put(out, x);
+    wire::put(out, m.nis);
+    wire::put(out, m.nis_dof);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
@@ -181,6 +196,11 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
     { std::uint8_t e; wire::get(in, e); m.q_source = static_cast<KnowledgeSource>(e); }
     { std::uint8_t e; wire::get(in, e); m.omega_source = static_cast<KnowledgeSource>(e); }
     { std::uint8_t e; wire::get(in, e); m.B_source = static_cast<KnowledgeSource>(e); }
+    for (auto& x : m.bias_est) wire::get(in, x);
+    wire::get(in, m.has_cov);
+    for (auto& x : m.cov) wire::get(in, x);
+    wire::get(in, m.nis);
+    wire::get(in, m.nis_dof);
     return true;
 }
 
