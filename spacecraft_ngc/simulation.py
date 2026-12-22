@@ -1,32 +1,45 @@
 """
 Single-run simulation of the spacecraft attitude control loop.
 
-Integrates orbital mechanics, attitude dynamics, magnetic field model,
-magnetorquer actuation, and attitude control into one loop.
+Every flight-software step (the fidelity's control_dt):
 
-Each output step (dt_out) the flight software samples noisy sensors, optionally
-estimates attitude, and the configured control law (control/laws.py) requests a
-dipole.  The rods realize what they can, and that dipole is held while scipy's
-RK45 integrates the coupled orbit + attitude dynamics to the next step.
+    truth ──► sensors ──► SensorFrame ══► flight software ══► ActuatorCommand ──► actuators ──► dynamics
+   (state)   (readings)   (message)      (estimator + law)     (message)         (delivered)    (RK45)
 
-Output data structure (per time step):
-  t, r(3), v(3), q(4), omega(3), B_body(3), m_cmd(3), tau(3),
-  angle_error_deg, power_fraction
+  1. Truth: the integrated state (orbit, attitude, rate, wheel momentum) plus the
+     environment (geomagnetic field, Sun, eclipse, drag) at this instant.
+  2. Sensors sample truth through their error models (sensors/).
+  3. The latest reading of each sensor kind, the wheel tachometers and the
+     navigation solution are packed into a SensorFrame.
+  4. The flight software (fsw/) estimates the state and runs the control law.
+     It sees only the frame and the GroundCommand, never truth.
+  5. Actuators deliver what they can (rod saturation, wheel torque and momentum
+     limits).  Commanded and delivered values are both logged.
+  6. The delivered commands are held while scipy integrates to the next step.
+
+Results are logged every output step (a multiple of the control step).
 """
 
 import numpy as np
 from scipy.integrate import solve_ivp
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, NamedTuple
 
+from .estimation import Estimator, RateFromGyro
+from .fidelity import FIDELITIES, Fidelity
+from .physics.atmosphere import drag_acceleration
 from .physics.orbit     import OrbitalElements, elements_to_eci
 from .physics.attitude  import SpacecraftProperties, full_state_eom
-from .physics.magnetic_field  import magnetic_field_body, magnetic_field_eci
+from .physics.disturbances    import DISTURBANCE_KEYS, BusGeometry, disturbance
+from .physics.geomagnetic      import field_model
 from .physics.magnetorquer    import MagnetorquerAssembly
-from .control.laws      import ControlLaw, BdotDetumble, Measurements
-from .control.attitude_determination import ESTIMATORS, noisy_sun_vector, noisy_mag_vector
+from .physics.reaction_wheel  import WheelAssembly
+from .control.laws      import ControlLaw, BdotDetumble
+from .fsw.messages      import MAX_WHEELS, GroundCommand, SensorFrame, Telemetry
+from .fsw.runtime       import start_fsw
+from .sensors           import Truth, default_sensors
 from .utils.frames      import sun_vector_eci, solar_power_fraction, in_eclipse
-from .utils.quaternions import quat_normalize, quat_rotate_inv, attitude_error_angle_deg
+from .utils.quaternions import cross3, quat_normalize, quat_rotate_inv, quat_to_dcm, attitude_error_angle_deg
 
 
 # ---------------------------------------------------------------------------
@@ -40,27 +53,31 @@ class SimConfig:
     # Spacecraft
     spacecraft:   SpacecraftProperties  = field(default_factory=SpacecraftProperties)
     magnetorquers: MagnetorquerAssembly  = field(default_factory=MagnetorquerAssembly)
+    wheels:       WheelAssembly         = field(default_factory=WheelAssembly)
+    sensors:      tuple                 = field(default_factory=default_sensors)
 
     # Orbit
     orbital_elements: OrbitalElements   = field(default_factory=OrbitalElements)
     epoch_jd:    float = 2451545.0    # J2000.0
 
-    # Initial attitude
+    # Initial conditions
     q0:    np.ndarray = field(default_factory=lambda: np.array([0., 0., 0., 1.]))
     omega0: np.ndarray = field(default_factory=lambda: np.array([0.05, 0.03, -0.02]))  # rad/s
+    h_wheels0: np.ndarray = None     # N·m·s per wheel; None = wheels at rest
 
     # Simulation duration & step
     duration_s:  float = 5400.0    # one orbit (~90 min)
-    dt_out:      float = 2.0       # output time step (seconds)
+    dt_out:      float = 2.0       # output (plot) time step (seconds)
+    fidelity:    Fidelity = field(default_factory=lambda: FIDELITIES['Standard'])
 
-    # Control
+    # Flight software
     control:   ControlLaw = field(default_factory=BdotDetumble)
+    estimator: Estimator  = field(default_factory=RateFromGyro)
     q_desired: np.ndarray = field(default_factory=lambda: np.array([0., 0., 0., 1.]))
+    fsw_target: str = 'python'     # a key of fsw.FSW_TARGETS: where the flight software runs
 
-    # Sensor noise (std)
-    mag_noise_nT:  float = 50.0    # magnetometer noise (nT)
-    sun_noise_deg: float = 0.5     # sun sensor noise (deg)
-    attitude_det_method: str = 'quest'  # a key of ESTIMATORS
+    # Environment: disturbance torques acting on the bus (physics/disturbances.py)
+    disturbances: tuple = DISTURBANCE_KEYS
 
     # Solar panels (face normals in body frame)
     solar_panel_normals: list = field(default_factory=lambda: [
@@ -68,27 +85,68 @@ class SimConfig:
         np.array([0., 0., -1.]),  # -Z face
     ])
 
+    def steps(self) -> tuple[float, int]:
+        """(control step, control steps per output step)."""
+        control_dt = self.fidelity.control_dt_s
+        per_out = max(1, int(round(self.dt_out / control_dt)))
+        return control_dt, per_out
+
 
 # ---------------------------------------------------------------------------
 # Simulation result container
 # ---------------------------------------------------------------------------
 
+class ActuatorTrace(NamedTuple):
+    """One actuator channel: what flight software asked for vs what the hardware produced."""
+    name: str
+    unit: str
+    requested: np.ndarray   # (n, 3)
+    delivered: np.ndarray   # (n, 3)
+
+
 @dataclass
 class SimResult:
-    """Container for simulation output time series."""
+    """Container for simulation output time series (one row per output step)."""
     t:           np.ndarray = field(default_factory=lambda: np.zeros(0))
     r_eci:       np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     v_eci:       np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     q_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))
     omega_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     B_body_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
-    m_cmd_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
-    tau_hist:    np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    m_req_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))   # dipole requested
+    m_cmd_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))   # dipole delivered
+    tau_hist:    np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))   # magnetic torque m×B
+    wheel_tau_req_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    wheel_tau_hist:     np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    h_wheels_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))  # per wheel
     angle_error_hist: np.ndarray = field(default_factory=lambda: np.zeros(0))
     power_hist:  np.ndarray = field(default_factory=lambda: np.zeros(0))
     eclipse_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
+    # Flight-software knowledge vs truth
+    q_est_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))
+    omega_est_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    knowledge_error_deg: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    q_source_hist:   list = field(default_factory=list)
+    omega_source_hist: list = field(default_factory=list)
+
+    disturbance_hist: dict = field(default_factory=dict)   # disturbance key -> (n, 3) torque, body (N·m)
+
+    # Per sensor: '<name>.<channel>' -> (n, k) last reading (NaN when invalid),
+    # '<name>.valid' -> (n,) bool, '<name>.<hidden state>' -> (n, k) e.g. true gyro bias
+    sensor_hist: dict = field(default_factory=dict)
+    unavailable_reasons: dict = field(default_factory=dict)   # sensor name -> {reason: count}
+
     settling_time_s: float = None   # first settled time per the control law
+    control_dt: float = None
+    epoch_jd: float = 2451545.0
+
+    def actuators(self) -> list[ActuatorTrace]:
+        traces = [ActuatorTrace('Magnetorquer dipole', 'A·m²', self.m_req_hist, self.m_cmd_hist)]
+        if self.h_wheels_hist.shape[1]:
+            traces.append(ActuatorTrace('Reaction-wheel torque', 'N·m',
+                                        self.wheel_tau_req_hist, self.wheel_tau_hist))
+        return traces
 
     def metrics(self) -> dict:
         n = len(self.t)
@@ -100,6 +158,7 @@ class SimResult:
             'max_angle_error_deg': float(np.max(np.abs(self.angle_error_hist))),
             'mean_power_fraction': float(np.mean(self.power_hist)),
             'eclipse_fraction': float(np.mean(self.eclipse_hist)),
+            'final_knowledge_error_deg': float(self.knowledge_error_deg[-1]) if n else np.nan,
         }
 
 
@@ -113,134 +172,219 @@ def run_simulation(cfg: SimConfig,
     """
     Run a single NGC simulation.
 
-    Parameters
-    ----------
-    cfg : SimConfig
-        Complete simulation configuration.
-    progress_callback : callable(fraction) or None
-        Called periodically with progress in [0, 1].
-    rng : numpy Generator (optional)
-        Random number generator for sensor noise (Monte Carlo).
-
-    Returns
-    -------
-    result : SimResult
+    rng seeds every random process in the run; each sensor gets its own child
+    stream, so changing one sensor never changes another's noise.
     """
     if rng is None:
         rng = np.random.default_rng()
 
-    # --- Initial state ---
+    sc, asm, wheels, fid = cfg.spacecraft, cfg.magnetorquers, cfg.wheels, cfg.fidelity
+    I = sc.I.copy()
+    I_inv = np.linalg.inv(I)
+    lengths = (sc.length_x, sc.length_y, sc.length_z)
+    n_wheels = len(wheels.wheels)
+    A = wheels.axes if n_wheels else None
+
     r0, v0 = elements_to_eci(cfg.orbital_elements)
-    q0     = quat_normalize(cfg.q0.copy())
-    omega0 = cfg.omega0.copy()
+    h0 = np.zeros(n_wheels) if cfg.h_wheels0 is None else np.asarray(cfg.h_wheels0, float)
+    state = np.concatenate([r0, v0, quat_normalize(cfg.q0.copy()), cfg.omega0.copy(), h0])
 
-    state0 = np.concatenate([r0, v0, q0, omega0])
+    sensors = [s for s in cfg.sensors if s.enabled]
+    runs = [s.start(child, fid.full_sensor_errors) for s, child in zip(sensors, rng.spawn(len(sensors)))]
+    primary = {}                                       # first enabled sensor of each kind feeds the frame
+    for s, run in zip(sensors, runs):
+        primary.setdefault(s.kind, run)
+    fsw = start_fsw(cfg)
+    command = GroundCommand(q_target=np.asarray(cfg.q_desired, float))
 
-    control_step = cfg.control.start(cfg)
-    asm = cfg.magnetorquers
-    sc  = cfg.spacecraft
+    control_dt, per_out = cfg.steps()
+    t_ctrl = np.arange(0.0, cfg.duration_s, control_dt)
+    t_out = t_ctrl[::per_out]
+    n_out = len(t_out)
 
-    # --- Time grid ---
-    t_eval = np.arange(0.0, cfg.duration_s, cfg.dt_out)
-    n_out  = len(t_eval)
+    def nongrav(r, v, q):
+        return drag_acceleration(r, v, q, lengths, sc.mass_kg)
+    nongrav_accel = nongrav if fid.drag else None
 
-    # --- State storage ---
-    r_hist       = np.zeros((n_out, 3))
-    v_hist       = np.zeros((n_out, 3))
-    q_hist       = np.zeros((n_out, 4))
-    omega_hist   = np.zeros((n_out, 3))
-    B_body_hist  = np.zeros((n_out, 3))
-    m_cmd_hist   = np.zeros((n_out, 3))
-    tau_hist     = np.zeros((n_out, 3))
-    angle_err_hist = np.zeros(n_out)
-    power_hist   = np.zeros(n_out)
-    eclipse_hist = np.zeros(n_out, dtype=bool)
+    field_eci = field_model(fid.field_model, cfg.epoch_jd)
+    geom = BusGeometry(sc)
+    active = [(key, disturbance(key).torque) for key in cfg.disturbances]
 
-    # --- Piecewise integration with control updates ---
-    current_state = state0.copy()
+    log = _Log(n_out, n_wheels, sensors, runs, cfg.disturbances)
+    latest: dict = {}
+    m_held = np.zeros(3)
+    u_held = np.zeros(n_wheels)
+    rod_dipoles = ()
 
-    for i, t_now in enumerate(t_eval):
-        r    = current_state[0:3]
-        v    = current_state[3:6]
-        q    = quat_normalize(current_state[6:10])
-        omega = current_state[10:13]
+    # Held over each control step (set at the top of the loop): the field along the
+    # step, the Sun direction and whether the bus is sunlit.
+    B_step, s_eci, sunlit = None, None, True
 
-        # Sensors (body frame, with noise)
-        B_body_true = magnetic_field_body(r, q)
-        B_meas = noisy_mag_vector(B_body_true, sigma_nT=cfg.mag_noise_nT, rng=rng)
-        s_eci  = sun_vector_eci(t_now, cfg.epoch_jd)
-        s_meas = noisy_sun_vector(quat_rotate_inv(q, s_eci), sigma_deg=cfg.sun_noise_deg, rng=rng)
+    def external_torque(t_, s_, m):
+        r_, q_ = s_[0:3], quat_normalize(s_[6:10])
+        B_body = quat_rotate_inv(q_, B_step(t_, r_))
+        tau = cross3(m, B_body)
+        if active:
+            R = quat_to_dcm(q_)
+            for _, torque in active:
+                tau = tau + torque(geom, r_, s_[3:6], R, B_body, s_eci, sunlit)
+        return tau
 
-        if cfg.control.needs_attitude_estimate:
-            q_est = ESTIMATORS[cfg.attitude_det_method](s_eci, magnetic_field_eci(r), s_meas, B_meas)
-        else:
-            q_est = q
+    def rhs(t, y, m, u):
+        torque_func = lambda t_, s_: external_torque(t_, s_, m)
+        if A is None:
+            return full_state_eom(t, y, I, I_inv, torque_func, nongrav_accel=nongrav_accel)
+        return full_state_eom(t, y, I, I_inv, torque_func, wheel_axes=A,
+                              wheel_rate=lambda h: wheels.momentum_rate(u, h), nongrav_accel=nongrav_accel)
 
-        # Control law → dipole request → what the rods actually produce
-        m_cmd = asm.realize(control_step(Measurements(
-            B_meas=B_meas, B_true=B_body_true, q_est=q_est, omega=omega, dt=cfg.dt_out)))
-        tau = np.cross(m_cmd, B_body_true)
+    for k, t_now in enumerate(t_ctrl):
+        r, v = state[0:3], state[3:6]
+        q, omega, h = quat_normalize(state[6:10]), state[10:13], state[13:]
 
-        angle_err = attitude_error_angle_deg(q, cfg.q_desired)
-
+        # 1. Truth
+        B_step = field_eci.over_step(t_now, r, v, control_dt)
+        B_true = quat_rotate_inv(q, B_step(t_now, r))
+        s_eci = sun_vector_eci(t_now, cfg.epoch_jd)
         eclipse = in_eclipse(r, t_now, cfg.epoch_jd)
-        if eclipse:
-            power_frac = 0.0
-        else:
-            fracs = solar_power_fraction(q, t_now, cfg.solar_panel_normals, cfg.epoch_jd)
-            power_frac = max(fracs) if fracs else 0.0
+        sunlit = not eclipse
+        a_ng = quat_rotate_inv(q, nongrav_accel(r, v, q)) if nongrav_accel else np.zeros(3)
+        omega_dot = rhs(t_now, state, m_held, u_held)[10:13]
+        truth = Truth(t_now, r, v, q, omega, omega_dot, B_true, s_eci, eclipse, a_ng, rod_dipoles)
 
-        r_hist[i]        = r
-        v_hist[i]        = v
-        q_hist[i]        = q
-        omega_hist[i]    = omega
-        B_body_hist[i]   = B_body_true
-        m_cmd_hist[i]    = m_cmd
-        tau_hist[i]      = tau
-        angle_err_hist[i] = angle_err
-        power_hist[i]    = power_frac
-        eclipse_hist[i]  = eclipse
+        # 2. Sensors   3. SensorFrame
+        fresh = set()
+        for s, run in zip(sensors, runs):
+            reading = run.sample(truth)
+            if reading is not None:
+                log.reading(s.name, reading)
+                if primary[s.kind] is run:
+                    latest[s.kind] = reading
+                    fresh.add(s.kind)
+        frame = _sensor_frame(truth, primary, latest, fresh, h)
 
-        if progress_callback and i % 10 == 0:
-            progress_callback(i / n_out)
+        # 4. Flight software   5. Actuators
+        cmd, tlm = fsw.step(frame, command)
+        per_rod = asm.rod_dipoles(cmd.dipole)
+        m_held = np.sum(per_rod, axis=0) if per_rod else np.zeros(3)
+        rod_dipoles = tuple((rod.position_body, m) for rod, m in zip(asm.rods, per_rod))
+        u_held = wheels.motor_torques(cmd.wheel_torque, h) if A is not None else u_held
 
-        # Integrate to the next step holding the realized dipole
-        if i < n_out - 1:
-            t_next = t_eval[i + 1]
+        if k % per_out == 0:
+            i = k // per_out
+            log.state(i, state, q, B_true, eclipse, cfg, t_now)
+            log.actuators(i, cmd, m_held, np.cross(m_held, B_true),
+                          -A @ wheels.momentum_rate(u_held, h) if A is not None else np.zeros(3))
+            log.knowledge(i, tlm, q, runs)
+            if active:
+                R = quat_to_dcm(q)
+                log.disturbances(i, {key: torque(geom, r, v, R, B_true, s_eci, sunlit)
+                                     for key, torque in active})
+            if progress_callback and i % 10 == 0:
+                progress_callback(i / n_out)
 
-            def torque_func(t, state, m=m_cmd):
-                return np.cross(m, magnetic_field_body(state[0:3], quat_normalize(state[6:10])))
-
-            sol = solve_ivp(
-                fun=lambda t, y: full_state_eom(t, y, sc, torque_func),
-                t_span=(t_now, t_next),
-                y0=current_state,
-                method='RK45',
-                rtol=1e-6, atol=1e-8,
-                max_step=cfg.dt_out,
-            )
-
-            if sol.success:
-                current_state = sol.y[:, -1]
-                current_state[6:10] = quat_normalize(current_state[6:10])
-            else:
-                # Integration failed — keep last state
+        # 6. Dynamics to the next control step, commands held
+        if k < len(t_ctrl) - 1:
+            sol = solve_ivp(fun=lambda t, y: rhs(t, y, m_held, u_held),
+                            t_span=(t_now, t_ctrl[k + 1]), y0=state, method='RK45',
+                            rtol=fid.rtol, atol=fid.atol, max_step=control_dt)
+            if not sol.success:
                 break
+            state = sol.y[:, -1]
+            state[6:10] = quat_normalize(state[6:10])
 
     if progress_callback:
         progress_callback(1.0)
 
-    return SimResult(
-        t=t_eval,
-        r_eci=r_hist,
-        v_eci=v_hist,
-        q_hist=q_hist,
-        omega_hist=omega_hist,
-        B_body_hist=B_body_hist,
-        m_cmd_hist=m_cmd_hist,
-        tau_hist=tau_hist,
-        angle_error_hist=angle_err_hist,
-        power_hist=power_hist,
-        eclipse_hist=eclipse_hist,
-        settling_time_s=cfg.control.settling_time(t_eval, omega_hist, angle_err_hist),
-    )
+    return log.result(t_out, cfg, control_dt)
+
+
+def _sensor_frame(truth: Truth, primary: dict, latest: dict, fresh: set, h: np.ndarray) -> SensorFrame:
+    """What the flight computer reads this step: one sensor of each kind, tachometers, navigation."""
+    wheel_h = np.zeros(MAX_WHEELS)
+    wheel_h[:len(h)] = h
+    frame = SensorFrame(t=truth.t, n_wheels=len(h), wheel_h=wheel_h, gnss_r=truth.r_eci, gnss_v=truth.v_eci,
+                        sim_truth_q=truth.q, sim_truth_omega=truth.omega, sim_truth_B=truth.B_body)
+    for kind, run in primary.items():
+        reading = latest.get(kind)
+        slot = run.sensor.frame_slot
+        setattr(frame, f'{slot}_fresh', kind in fresh)
+        if reading is not None and reading.valid:
+            setattr(frame, f'{slot}_valid', True)
+            for channel, value in reading.values.items():
+                setattr(frame, f'{slot}_{channel}', value)
+    return frame
+
+
+class _Log:
+    """Preallocated output arrays, filled one output step at a time."""
+
+    def __init__(self, n, n_wheels, sensors, runs, disturbance_keys):
+        z = lambda *shape: np.zeros((n,) + shape)
+        self.dist = {key: z(3) for key in disturbance_keys}
+        self.r, self.v, self.q, self.omega, self.B = z(3), z(3), z(4), z(3), z(3)
+        self.m_req, self.m, self.tau, self.wt_req, self.wt = z(3), z(3), z(3), z(3), z(3)
+        self.h = z(n_wheels)
+        self.angle, self.power, self.eclipse = z(), z(), np.zeros(n, dtype=bool)
+        self.q_est, self.omega_est, self.k_err = z(4), z(3), z()
+        self.q_src, self.w_src = [''] * n, [''] * n
+        self.sensors, self.runs, self.n = sensors, runs, n
+        self.sensor_hist = {}
+        for s, run in zip(sensors, runs):
+            self.sensor_hist[f'{s.name}.valid'] = np.zeros(n, dtype=bool)
+            for key, val in run.truth_channels().items():
+                self.sensor_hist[f'{s.name}.{key}'] = np.full((n, len(val)), np.nan)
+        self.last = {s.name: None for s in sensors}
+        self.reasons = {s.name: {} for s in sensors}
+
+    def reading(self, name, reading):
+        self.last[name] = reading
+        if not reading.valid:
+            self.reasons[name][reading.reason] = self.reasons[name].get(reading.reason, 0) + 1
+
+    def state(self, i, state, q, B, eclipse, cfg, t):
+        self.r[i], self.v[i], self.q[i], self.omega[i], self.B[i] = state[0:3], state[3:6], q, state[10:13], B
+        self.h[i] = state[13:]
+        self.angle[i] = attitude_error_angle_deg(q, cfg.q_desired)
+        self.eclipse[i] = eclipse
+        if not eclipse:
+            fracs = solar_power_fraction(q, t, cfg.solar_panel_normals, cfg.epoch_jd)
+            self.power[i] = max(fracs) if fracs else 0.0
+
+    def actuators(self, i, cmd, m, tau, wheel_tau):
+        self.m_req[i], self.m[i], self.tau[i] = cmd.dipole, m, tau
+        self.wt_req[i], self.wt[i] = cmd.wheel_torque, wheel_tau
+
+    def disturbances(self, i, torques: dict):
+        for key, tau in torques.items():
+            self.dist[key][i] = tau
+
+    def knowledge(self, i, tlm: Telemetry, q_true, runs):
+        self.q_est[i], self.omega_est[i] = tlm.q_est, tlm.omega_est
+        self.k_err[i] = attitude_error_angle_deg(tlm.q_est, q_true)
+        self.q_src[i], self.w_src[i] = tlm.q_source.label, tlm.omega_source.label
+        for s, run in zip(self.sensors, runs):
+            reading = self.last[s.name]
+            self.sensor_hist[f'{s.name}.valid'][i] = reading is not None and reading.valid
+            for ch in s.channels:
+                key = f'{s.name}.{ch}'
+                if reading is not None and reading.valid:
+                    val = reading.values[ch]
+                    if key not in self.sensor_hist:
+                        self.sensor_hist[key] = np.full((self.n, len(val)), np.nan)
+                    self.sensor_hist[key][i] = val
+            for key, val in run.truth_channels().items():
+                self.sensor_hist[f'{s.name}.{key}'][i] = val
+
+    def result(self, t, cfg, control_dt) -> SimResult:
+        return SimResult(
+            t=t, r_eci=self.r, v_eci=self.v, q_hist=self.q, omega_hist=self.omega, B_body_hist=self.B,
+            m_req_hist=self.m_req, m_cmd_hist=self.m, tau_hist=self.tau,
+            wheel_tau_req_hist=self.wt_req, wheel_tau_hist=self.wt, h_wheels_hist=self.h,
+            angle_error_hist=self.angle, power_hist=self.power, eclipse_hist=self.eclipse,
+            q_est_hist=self.q_est, omega_est_hist=self.omega_est, knowledge_error_deg=self.k_err,
+            q_source_hist=self.q_src, omega_source_hist=self.w_src,
+            disturbance_hist=self.dist,
+            sensor_hist=self.sensor_hist, unavailable_reasons=self.reasons,
+            settling_time_s=cfg.control.settling_time(t, self.omega, self.angle),
+            control_dt=control_dt, epoch_jd=cfg.epoch_jd,
+        )

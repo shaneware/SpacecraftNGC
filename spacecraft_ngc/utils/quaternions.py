@@ -18,6 +18,11 @@ import numpy as np
 # Core quaternion operations
 # ---------------------------------------------------------------------------
 
+def cross3(a, b) -> np.ndarray:
+    """a × b for 3-vectors; several times faster than np.cross inside the integrator."""
+    return np.array([a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]])
+
+
 def quat_mult(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
     """
     Quaternion multiplication q1 ⊗ q2.  [x,y,z,w] convention.

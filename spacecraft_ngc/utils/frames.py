@@ -69,6 +69,18 @@ def lvlh_to_eci_dcm(r_eci: np.ndarray, v_eci: np.ndarray) -> np.ndarray:
 # Sun vector in ECI (simplified analytical model)
 # ---------------------------------------------------------------------------
 
+def gmst_rad(jd_ut1: float) -> float:
+    """
+    Greenwich mean sidereal time (rad): the angle from ECI +X to the Greenwich
+    meridian.  IAU-82 expression (Vallado eq. 3-45), linear term plus the
+    small quadratic/cubic corrections; accurate to well under 0.1 s of time.
+    """
+    T = (jd_ut1 - J2000_JD) / 36525.0
+    seconds = (67310.54841 + (876600.0 * 3600.0 + 8640184.812866) * T
+               + 0.093104 * T * T - 6.2e-6 * T ** 3)
+    return np.radians((seconds % 86400.0) / 240.0)
+
+
 def sun_vector_eci(t_seconds: float, epoch_jd: float = J2000_JD) -> np.ndarray:
     """
     Compute unit sun vector in ECI frame using simplified circular orbit model.

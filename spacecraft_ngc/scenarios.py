@@ -1,0 +1,204 @@
+"""
+Named scenarios: a complete starting point for a run, stored as plain data.
+
+A Scenario holds only JSON types (str, float, bool, list, dict) so it can be
+saved, loaded, diffed, or written by a tool, e.g. an LLM that turns a mission
+ConOps into initial conditions.  `Scenario.from_dict(json.load(f))` parses it;
+`to_config(base)` applies it to the current spacecraft (bus, rods and sensor
+placement come from `base`; the scenario overrides what it names, and a
+scenario that names a `bus` preset replaces the bus).
+
+To add a scenario: append a Scenario to SCENARIOS.  Unknown keys in a dict are
+rejected so a typo cannot silently fall back to a default.
+"""
+
+from dataclasses import asdict, dataclass, field, fields, replace
+
+import numpy as np
+
+from .control.laws import CONTROL_LAWS
+from .estimation import ESTIMATORS
+from .buses import BUS_PRESETS, bus_preset
+from .fidelity import FIDELITIES
+from .mission import REFERENCE_MISSION, sun_synchronous_inclination
+from .physics.disturbances import DISTURBANCE_KEYS
+from .physics.orbit import OrbitalElements
+from .physics.reaction_wheel import WheelAssembly, default_wheels
+from .utils.quaternions import euler_to_quat
+
+_LAWS = {law.key: law for law in CONTROL_LAWS}
+_ESTIMATORS = {e.key: e for e in ESTIMATORS}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    description: str                        # what happens and what to look for
+    control: str = 'bdot'                   # a ControlLaw key
+    control_params: dict = field(default_factory=dict)
+    estimator: str = 'gyro'                 # an Estimator key
+    estimator_params: dict = field(default_factory=dict)
+    fidelity: str = 'Standard'              # a FIDELITIES name
+    euler0_deg: list = field(default_factory=lambda: [0.0, 0.0, 0.0])        # roll, pitch, yaw
+    omega0_rad_s: list = field(default_factory=lambda: [0.05, 0.03, -0.02])
+    target_euler_deg: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    wheels: bool = False                    # fit three RWP050 reaction wheels
+    h_wheels0_Nms: list = None              # initial momentum per wheel
+    sensors: dict = field(default_factory=dict)   # sensor name -> {field: value}, e.g. {'Star tracker': {'enabled': False}}
+    orbit: dict = field(default_factory=dict)     # OrbitalElements fields
+    epoch_jd: float = 2451545.0                   # J2000.0
+    bus: str = None                               # a BUS_PRESETS name; None keeps the current bus
+    disturbances: list = None                     # disturbance keys; None = all of them
+    duration_s: float = 5400.0
+    dt_out: float = 2.0
+
+    def __post_init__(self):
+        if self.control not in _LAWS:
+            raise ValueError(f"unknown control law '{self.control}'")
+        if self.estimator not in _ESTIMATORS:
+            raise ValueError(f"unknown estimator '{self.estimator}'")
+        if self.fidelity not in FIDELITIES:
+            raise ValueError(f"unknown fidelity '{self.fidelity}'")
+        _check_keys(_LAWS[self.control], self.control_params)
+        _check_keys(_ESTIMATORS[self.estimator], self.estimator_params)
+        _check_keys(OrbitalElements, self.orbit)
+        if self.bus is not None and self.bus not in BUS_PRESETS:
+            raise ValueError(f"unknown bus preset '{self.bus}'")
+        unknown = set(self.disturbances or ()) - set(DISTURBANCE_KEYS)
+        if unknown:
+            raise ValueError(f"unknown disturbance(s) {sorted(unknown)}")
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'Scenario':
+        _check_keys(cls, d)
+        return cls(**d)
+
+    def control_law(self):
+        return _LAWS[self.control](**self.control_params)
+
+    def state_estimator(self):
+        return _ESTIMATORS[self.estimator](**self.estimator_params)
+
+    def apply_sensors(self, sensors) -> tuple:
+        """`sensors` with this scenario's per-sensor overrides applied (matched by name)."""
+        unknown = set(self.sensors) - {s.name for s in sensors}
+        if unknown:
+            raise ValueError(f"scenario names sensors not on this spacecraft: {sorted(unknown)}")
+        out = []
+        for s in sensors:
+            overrides = self.sensors.get(s.name, {})
+            _check_keys(type(s), overrides)
+            out.append(replace(s, **overrides))
+        return tuple(out)
+
+    def to_config(self, base):
+        """The SimConfig this scenario describes, on the spacecraft in `base`."""
+        sensors = self.apply_sensors(base.sensors)
+        wheels = WheelAssembly(default_wheels()) if self.wheels else WheelAssembly()
+        return replace(
+            base,
+            spacecraft=bus_preset(self.bus) if self.bus else base.spacecraft,
+            epoch_jd=self.epoch_jd,
+            disturbances=DISTURBANCE_KEYS if self.disturbances is None else tuple(self.disturbances),
+            control=self.control_law(), estimator=self.state_estimator(),
+            fidelity=FIDELITIES[self.fidelity],
+            q0=euler_to_quat(*np.radians(self.euler0_deg)),
+            omega0=np.asarray(self.omega0_rad_s, float),
+            q_desired=euler_to_quat(*np.radians(self.target_euler_deg)),
+            wheels=wheels,
+            h_wheels0=None if self.h_wheels0_Nms is None else np.asarray(self.h_wheels0_Nms, float),
+            sensors=tuple(sensors),
+            orbital_elements=replace(base.orbital_elements, **self.orbit),
+            duration_s=self.duration_s, dt_out=self.dt_out,
+        )
+
+
+def _check_keys(cls, d: dict):
+    allowed = {f.name for f in fields(cls)}
+    unknown = set(d) - allowed
+    if unknown:
+        raise ValueError(f"{cls.__name__} has no field(s) {sorted(unknown)}")
+
+
+TUMBLE = [0.10, -0.08, 0.06]   # rad/s, ≈ 8 °/s: a typical post-separation tip-off rate
+
+_REF = REFERENCE_MISSION
+REF_ORBIT = {k: getattr(_REF.orbit, k) for k in ('sma_km', 'ecc', 'inc_deg', 'raan_deg', 'argp_deg', 'nu_deg')}
+TIPOFF = [0.0873, -0.0873, 0.0873]     # 5 °/s per axis: the ADCS-001 requirement case
+
+SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
+    Scenario(
+        'Post-deployment tumble (B-dot)',
+        'Fresh off the deployer at ~8 °/s.  B-dot uses only the magnetometer.  Watch |ω| fall '
+        'over two orbits while the star tracker stays blind (stars smear above 1 °/s).',
+        control='bdot', omega0_rad_s=TUMBLE, duration_s=10800.0),
+    Scenario(
+        'Gyro rate damping',
+        'Same tumble, damped with the IMU gyro instead of differentiating B.  The rate settles '
+        'to the gyro\'s bias, not to zero: the controller cannot cancel spin it cannot see.',
+        control='rate_damping', omega0_rad_s=TUMBLE, duration_s=10800.0),
+    Scenario(
+        'Magnetometer next to the torque rods',
+        'B-dot with the magnetometer sampled while the rods are energized.  The rods\' own '
+        'field swamps Earth\'s and detumbling stalls.  Real missions use a boom or duty-cycle '
+        'the rods.',
+        control='bdot', omega0_rad_s=TUMBLE,
+        sensors={'Magnetometer': {'sees_rods': True}}),
+    Scenario(
+        'Fine pointing with reaction wheels',
+        'Slew 30° to the target with wheels, star tracker in the loop.  Compare requested and '
+        'delivered wheel torque, and attitude knowledge error vs pointing error.',
+        control='pd_wheels', wheels=True, euler0_deg=[30.0, 20.0, 10.0],
+        omega0_rad_s=[0.002, -0.001, 0.001], duration_s=1800.0, dt_out=1.0),
+    Scenario(
+        'Star tracker outages (dead reckoning)',
+        'Wheel pointing with the star tracker as the only attitude sensor.  When the Earth '
+        'limb enters its keep-out cone the estimate is propagated with the gyro, which drifts '
+        'at the gyro bias; the controller "corrects" the drift and drags the real attitude '
+        'with it, so the tracker may never reacquire.  This is why flight software estimates '
+        'gyro bias (an MEKF).',
+        control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
+        estimator_params={'use_vector_method': False}, orbit={'nu_deg': 30.0}),
+    Scenario(
+        'Wheel saturation and momentum dumping',
+        'Wheels start near their 0.05 N·m·s limit.  The magnetorquers dump momentum through '
+        'Earth\'s field; watch wheel momentum fall while pointing holds.',
+        control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
+        h_wheels0_Nms=[0.045, -0.04, 0.03]),
+    Scenario(
+        f'{_REF.name}: detumble (ADCS-001)',
+        'The reference mission\'s requirement case: 5 °/s per axis after separation, B-dot only, '
+        'full IGRF and every disturbance torque.  ADCS-001 asks for < 0.5 °/s within 3 orbits.',
+        control='bdot', control_params={'settle_threshold': 0.00873}, omega0_rad_s=TIPOFF,
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=17100.0, dt_out=10.0),
+    Scenario(
+        f'{_REF.name}: which disturbance dominates?',
+        'Inertial hold with wheels and perfect knowledge, so every bit of motion is disturbance.  '
+        'Open the Disturbances plots: the residual dipole is largest but mostly cyclic; '
+        'gravity gradient and drag store momentum steadily.  Turn torques off on the Orbit tab to compare.',
+        control='pd_wheels', control_params={'k_dump': 0.0}, estimator='perfect', wheels=True,
+        omega0_rad_s=[0.0, 0.0, 0.0], orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus,
+        duration_s=5680.0, dt_out=5.0),
+    Scenario(
+        f'{_REF.name}: low orbit, drag dominates',
+        'The same hold at 350 km, where the atmosphere is ~10× denser than at 500 km and the '
+        'aerodynamic torque from the CG offset grows to match the residual dipole.',
+        control='pd_wheels', control_params={'k_dump': 0.0}, estimator='perfect', wheels=True,
+        omega0_rad_s=[0.0, 0.0, 0.0], orbit={**REF_ORBIT, 'sma_km': 6728.137, 'inc_deg': round(sun_synchronous_inclination(6728.137), 3)},
+        epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5480.0, dt_out=5.0),
+    Scenario(
+        'Larger bus: ESPA-class microsat with CubeSat actuators',
+        'A 150 kg bus has ~100× the inertia of the 6U but the same 0.2 A·m² rods: B-dot still '
+        'works, just far slower.  Sizing actuators to the bus is an ADCS design task.',
+        control='bdot', omega0_rad_s=[0.02, -0.02, 0.02], bus='ESPA-class microsat',
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, duration_s=10800.0, dt_out=10.0),
+    Scenario(
+        'ConOps quick look (perfect knowledge)',
+        'Quick fidelity, ideal knowledge: a fast first answer to "how long does detumbling '
+        'take?" before adding sensor realism.',
+        control='bdot', estimator='perfect', fidelity='Quick', omega0_rad_s=TUMBLE,
+        duration_s=10800.0),
+]}

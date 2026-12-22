@@ -28,7 +28,7 @@ and Ω(ω) is the skew-symmetric kinematic matrix.
 
 import numpy as np
 from dataclasses import dataclass, field
-from ..utils.quaternions import quat_kinematics_deriv, quat_normalize
+from ..utils.quaternions import cross3, quat_kinematics_deriv, quat_normalize
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +55,28 @@ class SpacecraftProperties:
 
     name: str = '6U CubeSat'
 
+    # What the disturbance torques depend on (physics/disturbances.py)
+    cg_offset_m: tuple = (0.010, -0.005, 0.020)
+    # ^ centre of mass relative to the geometric centre, body axes.  Assumed; deployers
+    #   bound it (e.g. UARX 6U: ±20 mm in X/Y, ±70 mm along the long axis).
+    residual_dipole_Am2: tuple = (0.03, -0.02, 0.04)
+    # ^ the bus's own magnetic moment (current loops, magnetized parts).  Assumed, |m| ≈ 0.054;
+    #   measured CubeSats: 23–137 mA·m² (Bangert 2020), Aalto-2 58.5 mA·m².
+    specular: float = 0.1   # fraction of sunlight mirror-reflected by the surfaces (assumed)
+    diffuse: float = 0.2    # fraction scattered diffusely; the rest (0.7) is absorbed (assumed)
+
+    def facets(self):
+        """
+        The bus surface as flat plates: (outward normals n×3, areas n, centres n×3
+        measured from the centre of mass).  A box has six; deployed solar arrays
+        would add more.
+        """
+        L = np.array([self.length_x, self.length_y, self.length_z])
+        normals = np.vstack([np.eye(3), -np.eye(3)])
+        face_area = np.array([L[1] * L[2], L[0] * L[2], L[0] * L[1]])
+        centres = normals * np.tile(L / 2, 2)[:, None] - np.asarray(self.cg_offset_m, float)
+        return normals, np.tile(face_area, 2), centres
+
     @property
     def I(self) -> np.ndarray:
         if self.inertia_tensor is not None:
@@ -78,32 +100,20 @@ def attitude_eom(t: float,
                  q: np.ndarray,
                  omega: np.ndarray,
                  torque_body: np.ndarray,
-                 sc: SpacecraftProperties) -> tuple:
+                 I: np.ndarray,
+                 I_inv: np.ndarray,
+                 h_wheels_body: np.ndarray = None) -> tuple:
     """
-    Compute derivatives of attitude state.
+    Derivatives of the attitude state.
 
-    Parameters
-    ----------
-    t : float
-        Current time (unused in autonomous system, required for signature).
-    q : ndarray (4,)
-        Current quaternion [x,y,z,w], body → ECI.
-    omega : ndarray (3,)
-        Angular velocity in body frame (rad/s).
-    torque_body : ndarray (3,)
-        Net external torque in body frame (N·m).
-    sc : SpacecraftProperties
+    Euler's equation with stored wheel momentum h_w (body frame):
+        I·ω̇ = τ − ω × (I·ω + h_w)
+    τ is every torque on the bus, including the reaction (−ḣ) of the wheels.
 
-    Returns
-    -------
-    dq : ndarray (4,)   quaternion derivative
-    domega : ndarray (3,)  angular acceleration (rad/s²)
+    Returns (dq, domega).
     """
-    I     = sc.I
-    I_inv = sc.I_inv
-
-    # Euler's equation: I·ω̇ = τ − ω × (I·ω)
-    gyroscopic = np.cross(omega, I @ omega)
+    H = I @ omega if h_wheels_body is None else I @ omega + h_wheels_body
+    gyroscopic = cross3(omega, H)
     domega = I_inv @ (torque_body - gyroscopic)
 
     # Quaternion kinematics: q̇ = 0.5 * Ω(ω) * q
@@ -114,49 +124,48 @@ def attitude_eom(t: float,
 
 def full_state_eom(t: float,
                    state: np.ndarray,
-                   sc: SpacecraftProperties,
-                   torque_func) -> np.ndarray:
+                   I: np.ndarray,
+                   I_inv: np.ndarray,
+                   torque_func,
+                   wheel_axes: np.ndarray = None,
+                   wheel_rate=None,
+                   nongrav_accel=None) -> np.ndarray:
     """
-    Combined orbital + attitude equations of motion.
+    Combined orbital + attitude (+ wheel momentum) equations of motion.
 
-    State layout (13 elements):
-      [0:3]  r   — ECI position (m)
-      [3:6]  v   — ECI velocity (m/s)
-      [6:10] q   — quaternion [x,y,z,w]
-      [10:13] ω  — body angular velocity (rad/s)
+    State layout:
+      [0:3]   r   — ECI position (m)
+      [3:6]   v   — ECI velocity (m/s)
+      [6:10]  q   — quaternion [x,y,z,w]
+      [10:13] ω   — body angular velocity (rad/s)
+      [13:]   h   — momentum stored in each reaction wheel (N·m·s), only with wheels
 
-    Parameters
-    ----------
-    t : float
-        Current simulation time (seconds).
-    state : ndarray (13,)
-    sc : SpacecraftProperties
-    torque_func : callable(t, state) → ndarray(3,)
-        Returns total external torque in body frame (N·m).
-
-    Returns
-    -------
-    dstate : ndarray (13,)
+    torque_func(t, state) → external torque on the bus, body frame (N·m)
+    wheel_axes            → 3 × n wheel spin axes; wheel_rate(h) → ḣ (N·m per wheel)
+    nongrav_accel(r, v, q) → non-gravitational acceleration, ECI (e.g. drag)
     """
     from ..physics.orbit import MU_EARTH
 
     r = state[0:3]
     v = state[3:6]
-    q = state[6:10]
+    q = quat_normalize(state[6:10])
     omega = state[10:13]
 
-    # Normalize quaternion to prevent drift
-    q = quat_normalize(q)
-
-    # Orbital EOM
     r_mag = np.linalg.norm(r)
-    a_grav = -(MU_EARTH / r_mag**3) * r
+    a = -(MU_EARTH / r_mag**3) * r
+    if nongrav_accel is not None:
+        a = a + nongrav_accel(r, v, q)
 
-    # Attitude EOM
     torque = torque_func(t, state)
-    dq, domega = attitude_eom(t, q, omega, torque, sc)
+    if wheel_axes is None:
+        dq, domega = attitude_eom(t, q, omega, torque, I, I_inv)
+        return np.concatenate([v, a, dq, domega])
 
-    return np.concatenate([v, a_grav, dq, domega])
+    h = state[13:]
+    hdot = wheel_rate(h)
+    dq, domega = attitude_eom(t, q, omega, torque - wheel_axes @ hdot, I, I_inv,
+                              h_wheels_body=wheel_axes @ h)
+    return np.concatenate([v, a, dq, domega, hdot])
 
 
 # ---------------------------------------------------------------------------

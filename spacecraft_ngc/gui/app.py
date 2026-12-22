@@ -18,6 +18,8 @@ import queue
 
 from ..physics.attitude     import SpacecraftProperties
 from ..physics.magnetorquer import MagnetorquerAssembly, default_rods
+from ..physics.reaction_wheel import WheelAssembly
+from ..sensors              import default_sensors
 from ..analysis             import ANALYSES
 
 from .spacecraft_panel     import SpacecraftPanel
@@ -74,6 +76,11 @@ def _apply_dark_theme(root: tk.Tk):
                     insertcolor=TEXT, bordercolor=SURFACE, relief='flat')
     style.configure('TCombobox',         background=BG2, foreground=TEXT,
                     fieldbackground=BG2, arrowcolor=TEXT)
+    style.map('TCombobox',               # readonly boxes otherwise draw light-on-light
+              fieldbackground=[('readonly', BG2)], foreground=[('readonly', TEXT)],
+              selectbackground=[('readonly', BG2)], selectforeground=[('readonly', TEXT)])
+    root.option_add('*TCombobox*Listbox.background', BG2)
+    root.option_add('*TCombobox*Listbox.foreground', TEXT)
     style.configure('TRadiobutton',      background=BG, foreground=TEXT)
     style.configure('TCheckbutton',      background=BG, foreground=TEXT)
     style.configure('TSeparator',        background=SURFACE)
@@ -109,6 +116,8 @@ class SpacecraftNgcApp:
         # Shared simulation state
         self._assembly  = MagnetorquerAssembly(default_rods())
         self._sc_props  = SpacecraftProperties()
+        self._wheels    = WheelAssembly()
+        self._sensors   = list(default_sensors())
         self._sim_thread = None
         self._stop_flag  = threading.Event()
         self._progress_queue = queue.Queue()
@@ -164,10 +173,13 @@ class SpacecraftNgcApp:
         config_nb.add(sim_tab, text='⚙ Sim Config')
 
         self._sc_panel = SpacecraftPanel(
-            sc_tab, assembly=self._assembly, sc_props=self._sc_props)
+            sc_tab, assembly=self._assembly, sc_props=self._sc_props, wheels=self._wheels,
+            sensors=self._sensors, on_sensors_change=lambda: self._sim_ctrl.refresh_sensors())
         self._sc_panel.pack(fill='both', expand=True)
 
-        self._sim_ctrl = SimControlPanel(sim_tab)
+        self._sim_ctrl = SimControlPanel(sim_tab, sensors=self._sensors, wheels=self._wheels,
+                                         sc_props=self._sc_props,
+                                         on_hardware_change=self._sc_panel.refresh)
         self._sim_ctrl.pack(fill='both', expand=True)
 
         # Run controls at bottom of left panel
@@ -199,7 +211,7 @@ class SpacecraftNgcApp:
         self._analysis_btns = []
         for i, cls in enumerate(ANALYSES):
             btn = ttk.Button(rows[min(i, 1)], text=f"{cls.icon}  {cls.name}",
-                             command=lambda c=cls: self._start(c), width=16 if i == 0 else 14)
+                             command=lambda c=cls: self._start(c), width=18 if i == 0 else 16)
             btn.pack(side='left', padx=2)
             self._analysis_btns.append(btn)
             if i == 0:
@@ -251,13 +263,19 @@ class SpacecraftNgcApp:
         if self._sim_thread and self._sim_thread.is_alive():
             return
 
-        if not self._assembly.rods:
-            messagebox.showwarning("No Magnetorquers",
-                                   "Please add at least one torque rod before simulating.")
+        if not self._assembly.rods and not self._wheels.wheels:
+            messagebox.showwarning("No Actuators",
+                                   "Please add at least one torque rod or reaction wheel "
+                                   "before simulating.")
             return
 
-        cfg = self._sim_ctrl.build_sim_config(self._assembly, self._sc_props)
+        try:
+            cfg = self._sim_ctrl.build_sim_config(self._assembly, self._sc_props)
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Invalid Input", str(e))
+            return
         cfg.solar_panel_normals = self._sc_panel.get_solar_panel_normals()
+        self._sc_panel.refresh()
         analysis = self._sim_ctrl.build_analysis(analysis_cls)
 
         self._set_running(True)
@@ -314,6 +332,7 @@ class SpacecraftNgcApp:
         settled_str = f"{settled:.0f}s" if settled is not None else "NOT settled"
         info = (f"Settled: {settled_str}  "
                 f"|ω|_rms: {m['rms_omega_final_rad_s']:.4f} rad/s  "
+                f"Knowledge err: {m['final_knowledge_error_deg']:.2f}°  "
                 f"Power: {m['mean_power_fraction']*100:.0f}%")
         self._set_status(analysis.done_status, info + result.summary)
 
@@ -323,7 +342,10 @@ class SpacecraftNgcApp:
 
     def _reset_defaults(self):
         self._assembly.rods[:] = default_rods()
+        self._wheels.clear()
+        self._sensors[:] = default_sensors()
         self._sc_panel.refresh()
+        self._sim_ctrl.refresh_sensors()
         self._set_status("Reset to defaults.")
 
     def _show_about(self):
@@ -334,14 +356,16 @@ class SpacecraftNgcApp:
             "Physics:\n"
             "  • Two-body Keplerian orbital mechanics\n"
             "  • Rigid-body attitude dynamics (Euler + quaternion kinematics)\n"
-            "  • Tilted-dipole magnetic field model\n"
-            "  • Torque rod magnetorquer actuation\n\n"
-            "Control:\n"
-            "  • B-dot detumbling\n"
-            "  • TRIAD / QUEST attitude determination\n"
-            "  • PD pointing control with torque allocation\n"
-            "  • Momentum wheel desaturation\n\n"
-            "Monte Carlo uncertainty analysis.\n\n"
+            "  • Tilted-dipole magnetic field model, exponential atmosphere drag\n"
+            "  • Torque rods and reaction wheels (torque and momentum limits)\n\n"
+            "Sensors (datasheet-based):\n"
+            "  • IMU gyro + accelerometer, magnetometer, sun sensor, star tracker\n\n"
+            "Flight software:\n"
+            "  • B-dot detumbling, gyro rate damping\n"
+            "  • Rate-from-gyro estimation with star tracker / TRIAD / QUEST\n"
+            "  • PD pointing with magnetorquers or reaction wheels\n"
+            "  • Wheel momentum dumping with magnetorquers\n\n"
+            "Named scenarios, selectable fidelity, Monte Carlo analysis.\n\n"
             "Reference frames: ECI (J2000), LVLH, Body, Heliocentric."
         )
 

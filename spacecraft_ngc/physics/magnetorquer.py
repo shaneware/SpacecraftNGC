@@ -52,21 +52,25 @@ class TorqueRod:
     """
     One torque rod: where it sits, which way its dipole points, how strong it is.
 
-    location  : human-readable label, e.g. '+X face', 'Internal X-axis'
-    axis_body : unit dipole axis in the body frame
-    m_max     : maximum dipole moment magnitude (A·m²)
+    location      : human-readable label, e.g. '+X face', 'Internal X-axis'
+    axis_body     : unit dipole axis in the body frame
+    m_max         : maximum dipole moment magnitude (A·m²)
+    product       : catalog product the m_max came from
+    position_body : rod center from the CoM (m); sets its field at the magnetometer
     """
     location:  str        = '+X face'
     axis_body: np.ndarray = field(default_factory=lambda: np.array([1., 0., 0.]))
-    m_max:     float      = 0.2        # A·m²  — typical for 6U rod
+    m_max:     float      = 0.2        # A·m²  — NewSpace NCTR-M002
+    product:   str        = 'NewSpace Systems NCTR-M002'
+    position_body: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
 
-def default_rods() -> list[TorqueRod]:
-    """The starting configuration: one 0.2 A·m² rod per body axis."""
-    return [TorqueRod(location=label, axis_body=np.array(axis), m_max=0.2)
-            for axis, label in [((1., 0., 0.), '+X face'),
-                                ((0., 1., 0.), '+Y face'),
-                                ((0., 0., 1.), '+Z face')]]
+def default_rods(lengths=(0.24, 0.10, 0.34)) -> list[TorqueRod]:
+    """The starting configuration: one NCTR-M002 (0.2 A·m²) rod on the +X, +Y and +Z faces."""
+    half = np.asarray(lengths, float) / 2.0
+    return [TorqueRod(location=f'{face} face', axis_body=FACE_NORMALS[face].copy(), m_max=0.2,
+                      position_body=FACE_NORMALS[face] * half)
+            for face in ('+X', '+Y', '+Z')]
 
 
 class MagnetorquerAssembly:
@@ -91,18 +95,25 @@ class MagnetorquerAssembly:
     def clear(self):
         self.rods.clear()
 
-    def realize(self, m_desired: np.ndarray) -> np.ndarray:
+    def rod_dipoles(self, m_desired: np.ndarray) -> list[np.ndarray]:
         """
-        Total dipole (A·m², body frame) the rods produce when asked for m_desired.
+        Dipole (A·m², body frame) each rod produces when the assembly is asked for m_desired.
 
         Each rod drives along its own axis with the projection of m_desired onto
         that axis, saturated at its m_max; cross-axis coupling is ignored.
         """
-        m_total = np.zeros(3)
+        dipoles = []
         for rod in self.rods:
             fraction = np.dot(m_desired, rod.axis_body) / rod.m_max if rod.m_max > 0 else 0.0
             fraction = float(np.clip(fraction, -1.0, 1.0))
-            m_total += rod.m_max * fraction * rod.axis_body
+            dipoles.append(rod.m_max * fraction * rod.axis_body)
+        return dipoles
+
+    def realize(self, m_desired: np.ndarray) -> np.ndarray:
+        """Total dipole the rods actually produce (what the request becomes after saturation)."""
+        m_total = np.zeros(3)
+        for m in self.rod_dipoles(m_desired):
+            m_total += m
         return m_total
 
 

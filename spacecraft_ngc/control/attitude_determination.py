@@ -208,8 +208,8 @@ def quest_sun_mag(s_eci, B_eci, s_body, B_body) -> np.ndarray:
     return quest([s_eci, _unit(B_eci)], [s_body, _unit(B_body)], weights=[0.7, 0.3])
 
 
-# name -> estimator(s_eci, B_eci, s_body, B_body) -> q_body_to_eci
-ESTIMATORS = {
+# name -> method(s_eci, B_eci, s_body, B_body) -> q_body_to_eci
+ATTITUDE_METHODS = {
     'quest': quest_sun_mag,
     'triad': triad,
 }
@@ -239,14 +239,3 @@ def noisy_sun_vector(s_true_body: np.ndarray, sigma_deg: float,
     norm = np.linalg.norm(s_noisy)
     return s_noisy / norm if norm > 1e-10 else s_true_body
 
-
-def noisy_mag_vector(B_true: np.ndarray, sigma_nT: float = 50.0,
-                      rng: np.random.Generator = None) -> np.ndarray:
-    """
-    Add magnetometer noise to magnetic field measurement.
-    sigma_nT : 1-sigma noise in nanotesla (typical CubeSat magnetometer: 10-100 nT).
-    """
-    if rng is None:
-        rng = np.random.default_rng()
-    noise = rng.standard_normal(3) * (sigma_nT * 1e-9)
-    return B_true + noise

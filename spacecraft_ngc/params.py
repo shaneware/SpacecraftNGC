@@ -1,17 +1,18 @@
 """
 User-tunable parameters declared once, on the dataclass that consumes them.
 
-A control law or analysis declares each tunable field with `param(...)`; the GUI
-(`gui/param_form.py`) renders a labelled entry for every such field and builds the
-dataclass back from what the user typed.  Adding a parameter is one line.
+A control law, estimator, sensor, fidelity level or analysis declares each
+tunable field with `param(...)`; the GUI (`gui/param_form.py`) renders an entry,
+checkbox or drop-down for every such field and builds the dataclass back from
+what the user typed.  Adding a parameter is one line.
 """
 
 from dataclasses import field, fields
 
 
-def param(default, label: str, hint: str = None):
-    """A dataclass field carrying its GUI label and an optional hint line."""
-    return field(default=default, metadata={'label': label, 'hint': hint})
+def param(default, label: str, hint: str = None, choices: tuple = None):
+    """A dataclass field carrying its GUI label, an optional hint line, and allowed values."""
+    return field(default=default, metadata={'label': label, 'hint': hint, 'choices': choices})
 
 
 def tunable_fields(cls_or_obj):

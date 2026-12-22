@@ -1,6 +1,13 @@
 """
 Main visualization panel — 3D attitude sphere + time-series plots.
 Reference frame selector is embedded at the top.
+
+Plot pages:
+  • Attitude & Power       — pointing error, rate, magnetic torque, solar power
+  • Sensors & Estimation   — what flight software believed vs truth, and when
+                             each sensor was available
+  • Actuators              — commanded vs delivered for every actuator channel
+                             (SimResult.actuators()), wheel momentum
 """
 
 import tkinter as tk
@@ -13,7 +20,8 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from ..simulation import SimResult
 from ..analysis import AnalysisResult
-from ..utils.quaternions import quat_to_dcm
+from ..physics.disturbances import DISTURBANCES
+from ..utils.quaternions import quat_rotate, quat_to_dcm
 from ..utils.frames import eci_to_lvlh_dcm, sun_vector_eci, heliocentric_dcm
 
 BG    = '#1e1e2e'
@@ -76,10 +84,19 @@ class VisualizationPanel(ttk.Frame):
         pane.add(left_frame, weight=2)
         self._build_3d_view(left_frame)
 
-        # Right: time-series plots
+        # Right: time-series plots, one notebook page per figure
         right_frame = ttk.LabelFrame(pane, text="Time-Series Data")
         pane.add(right_frame, weight=3)
-        self._build_plots(right_frame)
+        self._plot_nb = ttk.Notebook(right_frame)
+        self._plot_nb.pack(fill='both', expand=True)
+        pages = {name: ttk.Frame(self._plot_nb) for name in
+                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances')}
+        for name, page in pages.items():
+            self._plot_nb.add(page, text=name)
+        self._build_plots(pages['Attitude & Power'])
+        self._sensor_fig, self._sensor_canvas = self._figure(pages['Sensors & Estimation'])
+        self._act_fig, self._act_canvas = self._figure(pages['Actuators'])
+        self._dist_fig, self._dist_canvas = self._figure(pages['Disturbances'])
 
         # ---- Playback controls ----
         ctrl_frame = ttk.Frame(self)
@@ -182,7 +199,7 @@ class VisualizationPanel(ttk.Frame):
         elif frame == 'Body':
             T = R_body_to_eci.T   # ECI → body
         elif frame == 'Heliocentric':
-            T = heliocentric_dcm(t)
+            T = heliocentric_dcm(t, result.epoch_jd)
         else:
             T = np.eye(3)
 
@@ -212,8 +229,16 @@ class VisualizationPanel(ttk.Frame):
             ax.quiver(*origin, *v_disp, color=color, linewidth=2,
                       arrow_length_ratio=0.15, label=label)
 
+        # What flight software believes: estimated body axes, thin
+        if len(result.q_est_hist) > idx:
+            R_est = quat_to_dcm(result.q_est_hist[idx])
+            for k, color in enumerate([RED, GREEN, ACCENT]):
+                ax.quiver(*origin, *(tf(R_est[:, k]) * L * 1.15), color=color, linewidth=0.8,
+                          alpha=0.6, arrow_length_ratio=0.1,
+                          label='Estimated axes' if k == 0 else None)
+
         # Sun vector
-        s_eci = sun_vector_eci(t)
+        s_eci = sun_vector_eci(t, result.epoch_jd)
         s_disp = tf(s_eci)
         ax.quiver(0, 0, 0, *s_disp, color=YELLOW, linewidth=1.5,
                   arrow_length_ratio=0.12, linestyle='--', label='Sun')
@@ -254,6 +279,134 @@ class VisualizationPanel(ttk.Frame):
 
         self._plot_canvas = FigureCanvasTkAgg(self._plot_fig, master=parent)
         self._plot_canvas.get_tk_widget().pack(fill='both', expand=True)
+
+    @staticmethod
+    def _figure(parent):
+        fig = Figure(figsize=(5.5, 4.0), dpi=80, facecolor=BG)
+        canvas = FigureCanvasTkAgg(fig, master=parent)
+        canvas.get_tk_widget().pack(fill='both', expand=True)
+        return fig, canvas
+
+    @staticmethod
+    def _style(ax, title, ylabel):
+        ax.set_facecolor(BG2)
+        ax.set_title(title, color=TEXT, fontsize=8, pad=3)
+        ax.tick_params(colors='#888899', labelsize=7)
+        for spine in ax.spines.values():
+            spine.set_edgecolor('#444466')
+        ax.grid(True, color='#333355', linewidth=0.5, alpha=0.7)
+        ax.set_ylabel(ylabel, color=TEXT, fontsize=7)
+
+    @staticmethod
+    def _legend(ax, **kw):
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=6, labelcolor=TEXT, facecolor=BG2, framealpha=0.4, **kw)
+
+    def _update_sensor_plots(self, result: SimResult):
+        """Knowledge error by source, gyro error vs its true bias, sensor availability."""
+        fig = self._sensor_fig
+        fig.clear()
+        t = result.t / 60.0
+        axes = fig.subplots(3, 1, sharex=True)
+        fig.subplots_adjust(hspace=0.4, left=0.19, right=0.97, top=0.95, bottom=0.09)
+
+        ax = axes[0]
+        self._style(ax, 'Attitude knowledge error (estimate vs truth)', 'deg')
+        ax.plot(t, result.knowledge_error_deg, color=PURPLE, linewidth=1.2, label='error')
+        sources = np.array(result.q_source_hist)
+        for src, color in (('star tracker', GREEN), ('dead reckoning', RED)):
+            hit = sources == src
+            if hit.any():
+                ax.fill_between(t, 0, 1, where=hit, transform=ax.get_xaxis_transform(),
+                                color=color, alpha=0.12, label=f'from {src}')
+        ax.set_yscale('symlog', linthresh=0.01)
+        self._legend(ax, ncol=3, loc='upper right')
+
+        ax = axes[1]
+        self._style(ax, 'Rate used by flight software − true rate', 'deg/s')
+        err = np.degrees(result.omega_est_hist - result.omega_hist)
+        for k, (c, name) in enumerate(zip([RED, GREEN, ACCENT], 'xyz')):
+            ax.plot(t, err[:, k], color=c, linewidth=0.6, alpha=0.7, label=f'ω{name} error')
+        bias = next((v for key, v in result.sensor_hist.items() if key.endswith('.gyro_bias')), None)
+        if bias is not None and any(s != 'truth' for s in result.omega_source_hist):
+            for k, c in enumerate([RED, GREEN, ACCENT]):
+                ax.plot(t, np.degrees(bias[:, k]), color=c, linewidth=1.6, linestyle='--',
+                        label='true gyro bias' if k == 0 else None)
+        self._legend(ax, ncol=4, loc='upper right')
+
+        ax = axes[2]
+        self._style(ax, 'Sensor availability (gaps = no valid reading)', '')
+        names = [k[:-len('.valid')] for k in result.sensor_hist if k.endswith('.valid')]
+        for i, name in enumerate(names):
+            valid = result.sensor_hist[f'{name}.valid']
+            ax.fill_between(t, i + 0.1, i + 0.9, where=valid, color=ACCENT, alpha=0.7, step='post')
+        ax.set_yticks([i + 0.5 for i in range(len(names))], names, fontsize=6)
+        ax.set_ylim(0, max(1, len(names)))
+        ax.fill_between(t, 0, 1, where=result.eclipse_hist, transform=ax.get_xaxis_transform(),
+                        color='#334466', alpha=0.4, label='eclipse')
+        self._legend(ax, loc='upper right')
+        ax.set_xlabel('Time (min)', color=TEXT, fontsize=7)
+        self._sensor_canvas.draw()
+
+    def _update_actuator_plots(self, result: SimResult):
+        """One panel per actuator channel (requested dashed, delivered solid), then wheel momentum."""
+        fig = self._act_fig
+        fig.clear()
+        t = result.t / 60.0
+        traces = result.actuators()
+        n_panels = len(traces) + (1 if result.h_wheels_hist.shape[1] else 0)
+        axes = np.atleast_1d(fig.subplots(n_panels, 1, sharex=True))
+        fig.subplots_adjust(hspace=0.4, left=0.19, right=0.97, top=0.95, bottom=0.09)
+        for ax, tr in zip(axes, traces):
+            self._style(ax, f'{tr.name}: commanded vs delivered', tr.unit)
+            for k, (c, name) in enumerate(zip([RED, GREEN, ACCENT], 'xyz')):
+                ax.plot(t, tr.requested[:, k], color=c, linewidth=0.8, linestyle='--', alpha=0.8,
+                        label=f'{name} commanded')
+                ax.plot(t, tr.delivered[:, k], color=c, linewidth=1.2, label=f'{name} delivered')
+            self._legend(ax, ncol=3, loc='upper right')
+        if result.h_wheels_hist.shape[1]:
+            ax = axes[-1]
+            self._style(ax, 'Wheel momentum (saturates at ±h_max)', 'N·m·s')
+            colors = [RED, GREEN, ACCENT, YELLOW, ORANGE, PURPLE]
+            for k in range(result.h_wheels_hist.shape[1]):
+                ax.plot(t, result.h_wheels_hist[:, k], color=colors[k % len(colors)], linewidth=1.2,
+                        label=f'wheel {k + 1}')
+            self._legend(ax, ncol=3, loc='upper right')
+        axes[-1].set_xlabel('Time (min)', color=TEXT, fontsize=7)
+        self._act_canvas.draw()
+
+    def _update_disturbance_plots(self, result: SimResult):
+        """Each disturbance torque's size, and the momentum it has stored (inertial frame)."""
+        fig = self._dist_fig
+        fig.clear()
+        if not result.disturbance_hist:
+            fig.text(0.5, 0.5, 'No disturbance torques in this run\n(Orbit tab → Disturbance Torques)',
+                     ha='center', va='center', color=TEXT, fontsize=9)
+            self._dist_canvas.draw()
+            return
+        t = result.t / 60.0
+        axes = fig.subplots(2, 1, sharex=True)
+        fig.subplots_adjust(hspace=0.4, left=0.19, right=0.97, top=0.95, bottom=0.09)
+        colors = [RED, GREEN, ACCENT, YELLOW, ORANGE, PURPLE]
+        labels = {d.key: d.label for d in DISTURBANCES}
+        self._style(axes[0], 'Disturbance torque magnitude', 'N·m')
+        self._style(axes[1], 'Momentum stored, |∫τ dt| in inertial axes', 'N·m·s')
+        for (key, tau), c in zip(result.disturbance_hist.items(), colors):
+            label = labels.get(key, key)
+            axes[0].semilogy(t, np.maximum(np.linalg.norm(tau, axis=1), 1e-12), color=c, linewidth=1.0,
+                             label=label)
+            tau_inertial = np.array([quat_rotate(q, x) for q, x in zip(result.q_hist, tau)])
+            dt = np.diff(result.t, prepend=result.t[0])[:, None]
+            H = np.cumsum(0.5 * (tau_inertial + np.vstack([tau_inertial[:1], tau_inertial[:-1]])) * dt, axis=0)
+            axes[1].plot(t, np.linalg.norm(H, axis=1), color=c, linewidth=1.2, label=label)
+        lo, hi = (np.log10(f(np.concatenate([np.linalg.norm(v, axis=1) for v in result.disturbance_hist.values()])))
+                  for f in (lambda x: max(x.min(), 1e-12), np.max))
+        axes[0].set_ylim(10 ** (np.floor(lo) - 1), 10 ** np.ceil(hi))   # whole decades, a spare one for the legend
+        axes[0].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+        self._legend(axes[0], ncol=2, loc='lower right')
+        self._legend(axes[1], loc='upper left')
+        axes[-1].set_xlabel('Time (min)', color=TEXT, fontsize=7)
+        self._dist_canvas.draw()
 
     def _update_plots(self, result: SimResult, bands: dict):
         """Update all time-series plots from simulation result."""
@@ -302,10 +455,10 @@ class VisualizationPanel(ttk.Frame):
         ax_om.legend(fontsize=6, labelcolor=TEXT, facecolor=BG2, framealpha=0.4, ncol=2)
         ax_om.set_ylabel('rad/s', color=TEXT, fontsize=7)
 
-        tau_mag = np.linalg.norm(result.tau_hist, axis=1) * 1e6  # µN·m
-        ax_tau.plot(t, result.tau_hist[:, 0] * 1e6, color=RED,   linewidth=1, label='τx')
-        ax_tau.plot(t, result.tau_hist[:, 1] * 1e6, color=GREEN, linewidth=1, label='τy')
-        ax_tau.plot(t, result.tau_hist[:, 2] * 1e6, color=ACCENT,linewidth=1, label='τz')
+        tau = (result.tau_hist + result.wheel_tau_hist) * 1e6   # magnetic + wheel, µN·m
+        ax_tau.plot(t, tau[:, 0], color=RED,   linewidth=1, label='τx')
+        ax_tau.plot(t, tau[:, 1], color=GREEN, linewidth=1, label='τy')
+        ax_tau.plot(t, tau[:, 2], color=ACCENT,linewidth=1, label='τz')
         ax_tau.set_title('Control Torque (µN·m)', color=TEXT, fontsize=8, pad=3)
         ax_tau.legend(fontsize=6, labelcolor=TEXT, facecolor=BG2, framealpha=0.4, ncol=2)
         ax_tau.set_ylabel('µN·m', color=TEXT, fontsize=7)
@@ -337,6 +490,9 @@ class VisualizationPanel(ttk.Frame):
         self._playback_idx = 0
         self._slider_var.set(0)
         self._update_plots(result, self._bands)
+        self._update_sensor_plots(result)
+        self._update_actuator_plots(result)
+        self._update_disturbance_plots(result)
         self._update_3d(0)
 
     def _update_3d(self, idx: int):
