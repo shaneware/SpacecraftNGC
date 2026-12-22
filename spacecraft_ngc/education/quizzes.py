@@ -502,6 +502,14 @@ QUIZZES: dict[str, list[dict]] = {
     ],
 }
 
+from .sensor_quizzes import SENSOR_QUIZZES  # noqa: E402
+
+QUIZZES.update(SENSOR_QUIZZES)
+
+from .mission_quizzes import MISSION_QUIZZES  # noqa: E402
+
+QUIZZES.update(MISSION_QUIZZES)
+
 
 def get_quiz_for_topic(topic_key: str) -> list[dict]:
     """Return list of quiz question dicts for the given topic."""

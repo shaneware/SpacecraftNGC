@@ -15,7 +15,9 @@ closed-loop performance.  In spacecraft NGC, we use it to answer questions like:
 Parameters perturbed in this implementation:
   1. Initial attitude (q0) — uniform random rotation up to sigma_att_deg
   2. Initial angular rate (omega0) — Gaussian perturbation per axis
-  3. Sensor noise — drawn fresh for each run (magnetometer, sun sensor)
+  3. Sensors — every run draws its own noise, turn-on biases and misalignments;
+     each sensor's datasheet noise terms are also scaled by N(1, σ) to cover
+     unit-to-unit variation between flight units of the same product
   4. Orbit insertion error — Gaussian perturbation to SMA and inclination
   5. Magnetic field model uncertainty — sigma_B_frac is collected but not yet
      applied (the dipole field model has no scale input)
@@ -45,9 +47,8 @@ class MonteCarlo(Analysis):
     sigma_att_deg: float = param(45.0, 'Init. attitude σ (°)')
     # 2. Initial angular rate uncertainty (1-sigma per axis)
     sigma_omega_rad_s: float = param(0.05, 'Init. ω σ (rad/s)')
-    # 3. Run-to-run variation of the base sensor noise in SimConfig
-    sigma_mag_noise_nT_var: float = param(20.0, 'Mag noise variation (nT)')
-    sigma_sun_noise_deg_var: float = param(0.2, 'Sun noise variation (°)')
+    # 3. Unit-to-unit variation of every sensor's noise terms (fraction, 1-sigma)
+    sigma_sensor_noise_frac: float = param(0.2, 'Sensor noise variation (frac)')
     # 4. Orbit insertion errors
     sigma_sma_km: float = param(5.0, 'SMA error σ (km)')
     sigma_inc_deg: float = param(0.1, 'Inclination error σ (°)')
@@ -80,8 +81,10 @@ def generate_mc_sample(base_cfg: SimConfig, mc: MonteCarlo,
     """A perturbed SimConfig for one run (spacecraft and rods are shared, read-only)."""
     q0     = perturbed_attitude(base_cfg.q0, mc.sigma_att_deg, rng)
     omega0 = base_cfg.omega0 + rng.normal(0, mc.sigma_omega_rad_s, 3)
-    mag_noise = max(5.0, base_cfg.mag_noise_nT + rng.normal(0, mc.sigma_mag_noise_nT_var))
-    sun_noise = max(0.01, base_cfg.sun_noise_deg + rng.normal(0, mc.sigma_sun_noise_deg_var))
+    sensors = tuple(
+        replace(s, **{f: getattr(s, f) * max(0.1, 1.0 + rng.normal(0, mc.sigma_sensor_noise_frac))
+                      for f in s.noise_fields})
+        for s in base_cfg.sensors)
     oe = base_cfg.orbital_elements
     orbit = OrbitalElements(
         sma_km   = oe.sma_km + rng.normal(0, mc.sigma_sma_km),
@@ -91,8 +94,7 @@ def generate_mc_sample(base_cfg: SimConfig, mc: MonteCarlo,
         argp_deg = oe.argp_deg,
         nu_deg   = rng.uniform(0, 360),   # random true anomaly at deployment
     )
-    return replace(base_cfg, q0=q0, omega0=omega0, mag_noise_nT=mag_noise,
-                   sun_noise_deg=sun_noise, orbital_elements=orbit)
+    return replace(base_cfg, q0=q0, omega0=omega0, sensors=sensors, orbital_elements=orbit)
 
 
 @dataclass

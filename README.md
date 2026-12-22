@@ -1,0 +1,193 @@
+# SpacecraftNGC
+
+SpacecraftNGC is a desktop simulator for small-satellite attitude control. It is built to teach guidance, navigation and control (GNC).
+
+You configure a CubeSat, fly it through a realistic space environment, and watch its sensors, flight software and actuators work. A built-in Learn tab explains the theory behind each feature, and a Quiz tab tests it.
+
+The reference vehicle is a 6U CubeSat. Presets cover 3U, 12U and a 150 kg ESPA-class microsat.
+
+## What it can do
+
+**Dynamics and environment**
+- Rigid-body attitude dynamics on a two-body orbit, with J2 for orbit design.
+- Earth's magnetic field from IGRF-14 to degree 13, rotating with the Earth. A simpler dipole is available for quick looks.
+- Four disturbance torques, each switchable: gravity gradient, the bus's residual magnetic dipole, aerodynamic drag, and solar radiation pressure. Drag and solar pressure act through a center-of-mass offset.
+- Sun direction and eclipse, with solar power on the faces you choose.
+
+**Sensors**, each modeled from a real datasheet with its source shown:
+
+| Sensor | Model |
+|---|---|
+| IMU (gyro + accelerometer) | Analog Devices ADIS16505-1 |
+| Magnetometer | PNI RM3100 |
+| Sun sensor | NewSpace Systems NFSS-411 |
+| Star tracker | Blue Canyon Technologies NST |
+
+They include noise, bias, quantization, sample rates, and availability limits such as eclipse and the star tracker's Earth and Sun keep-out cones. Each one can be turned off.
+
+**Actuators**
+- Magnetorquer rods (NewSpace NCTR-M002 class). Place them on any face.
+- Reaction wheels (Blue Canyon RWP050), with torque and momentum limits and magnetic momentum dumping.
+
+**Estimation**
+- *Sensor feedback*: rate from the gyro, field from the magnetometer, and attitude from the star tracker or from Sun plus magnetometer (TRIAD or QUEST). When nothing measures attitude, the estimate dead-reckons.
+- *Perfect knowledge*: the controller sees the true state. This isolates control problems from estimation problems.
+
+**Control laws**: free tumble, B-dot detumbling, gyro rate damping, PD pointing with magnetorquers, and PD pointing with reaction wheels.
+
+**Analyses**
+- Single runs.
+- Monte Carlo campaigns with dispersed initial conditions, showing 5–95% bands and the convergence rate.
+
+**Reference mission and requirements**
+- RefSat-6, a 6U Earth-observation mission in a 500 km sun-synchronous orbit.
+- 18 traceable requirements, each with an automated check.
+
+**Flight-software interface**
+- The flight software talks to the simulator only through four generated messages.
+- The same flight software can therefore be tested in-process, through its byte format, and later as C++ or on a Raspberry Pi.
+
+**Learning content**: 19 topics with worked examples and quizzes. They cover reference frames through to flight-software interfaces.
+
+## Install and launch
+
+You need Python 3.11 or newer. It is tested on 3.14 with numpy 2.4, scipy 1.17 and matplotlib 3.10.
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate            # Windows  (macOS/Linux: source .venv/bin/activate)
+pip install -r requirements.txt
+python main.py
+```
+
+The window opens with a working default: a 6U CubeSat tumbling at about 3.5 °/s. It has three magnetorquers, four sensors and B-dot control.
+
+## A first run (five minutes)
+
+1. Click **▶ Run Simulation** at the bottom of the left panel. The default 1.5-hour run takes about 30 seconds. The status bar shows progress.
+2. When it reads *Simulation complete*, look at the **Attitude & Power** plots in the center. The body rate |ω| falls as B-dot removes the tumble.
+3. Press **▶ Play** under the 3D view to replay the run, or drag the slider to scrub through it. Switch the frame between **ECI**, **LVLH**, **Body** and **Heliocentric** to see the same motion from different viewpoints.
+4. Open **📖 Learn** on the right and read *B-dot Detumbling Algorithm*. Then try its questions in **Quiz**.
+
+## Finding your way around
+
+The window has three columns.
+
+### Left: build the spacecraft and set up the run
+
+**🛸 Spacecraft**
+- **Bus and Mass Properties**: pick a **Bus preset**, or edit the mass, dimensions, center-of-mass offset and residual magnetic dipole. The latter two are entered as `x, y, z`.
+- **Torque Rods**: add rods with **+ Add**, or by clicking a face of the bus drawing.
+- **Solar Panels**: choose which faces carry cells.
+- **Reaction Wheels**: add a wheel on any axis.
+- **Sensors**: add sensors, move them, or remove them. Each row shows the product and where it is mounted.
+
+**⚙ Sim Config**
+- **Scenario** (top): pick a named scenario and click **Apply Scenario** to set up the whole run in one click. This is the fastest way to explore. See the list below.
+- **Orbit**: altitude, inclination and orientation, the epoch, the duration, and the **Fidelity** preset:
+  - Quick: about 7 s per orbit.
+  - Standard: about 20 s per orbit.
+  - High: about 2.5 min per orbit.
+
+  It also has the **Disturbance Torques** checkboxes.
+- **Control**: the control law and its gains, the **State Estimation** choice with a feedback checkbox per sensor, and **Flight Software → Runs**, which sets where the flight software executes.
+- **Sensors**: each sensor's error model. **Datasheet…** shows every value and its source, and **Enable** turns the sensor on or off.
+- **Monte Carlo**: the number of runs and the dispersions.
+- **Init State**: initial attitude, body rates and wheel momentum.
+
+At the bottom are **▶ Run Simulation**, **■ Stop** and **🎲 Monte Carlo**.
+
+### Center: see what happened
+
+A 3D view of the spacecraft and Earth, with playback controls, sits beside four plot pages:
+
+- **Attitude & Power**: attitude error, body rates, magnetic field and power.
+- **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability.
+- **Actuators**: commanded against delivered dipole and torque, and wheel momentum.
+- **Disturbances**: the size of each disturbance torque, and the momentum each one would store.
+
+The status bar summarizes the run: settling time, residual rate, knowledge error and average power. After a Monte Carlo campaign it adds the convergence rate.
+
+### Right: learn
+
+- **📖 Learn**: 19 topics, from reference frames and orbital mechanics through sensors, estimation, disturbances, requirements and the flight-software interface.
+- **Quiz**: questions for the topic you're reading.
+
+**File → Reset to Defaults** restores the starting configuration at any time.
+
+## Scenarios
+
+| Scenario | What it shows |
+|---|---|
+| Post-deployment tumble (B-dot) | Detumbling from 8 °/s with only a magnetometer |
+| Gyro rate damping | The same tumble damped with the gyro; the rate settles to the gyro bias |
+| Magnetometer next to the torque rods | Why rods and magnetometers must not run at the same time |
+| Fine pointing with reaction wheels | A 30° slew with the star tracker in the loop |
+| Star tracker outages (dead reckoning) | The estimate drifting while the Earth blinds the tracker |
+| Wheel saturation and momentum dumping | Magnetorquers unloading nearly full wheels |
+| RefSat-6: detumble (ADCS-001) | The reference mission's detumble requirement case |
+| RefSat-6: which disturbance dominates? | Inertial hold where all motion comes from disturbances |
+| RefSat-6: low orbit, drag dominates | The same hold at 350 km, where drag grows tenfold |
+| Larger bus: ESPA-class microsat with CubeSat actuators | What undersized actuators look like |
+| ConOps quick look (perfect knowledge) | A fast first answer before adding sensor realism |
+
+Each scenario's description, shown under the selector, says what to look for.
+
+## Tips
+
+- **Start fast, then add realism.** Use Quick fidelity and perfect knowledge to get a first answer. Then turn on sensor feedback and Standard fidelity to see what changes.
+- **Isolate one effect at a time.** Switch off disturbances or sensors one by one to see which one is causing what you see.
+- **Apply a scenario first, then customize.** Applying a scenario resets the sensor suite and, for mission scenarios, the bus.
+- **Keep long studies on Quick.** A 100-run Monte Carlo on Standard fidelity takes about half an hour.
+
+## Command-line tools
+
+Run these from the repository root with the virtual environment active.
+
+```bash
+# Check the reference mission's requirements (several minutes; --fast runs only the quick checks)
+python -m spacecraft_ngc.verification
+python -m spacecraft_ngc.verification --fast
+python -m spacecraft_ngc.verification ADCS-001 --markdown results.md
+
+# Regenerate the flight-software messages (Python, C++ header, ICD) after editing messages.toml
+python -m spacecraft_ngc.fsw.generate
+python -m spacecraft_ngc.fsw.generate --check      # fails if generated files are stale
+
+# Run the test suite (about one minute)
+python -m unittest discover -s tests
+```
+
+The C++ round-trip test compiles the generated header with g++ (C++20). On Windows it uses g++ inside WSL, and it is skipped when no compiler is found.
+
+## Project layout
+
+```
+main.py                       launch the GUI
+spacecraft_ngc/
+  simulation.py               the simulation loop: truth → sensors → flight software → actuators → dynamics
+  physics/                    attitude dynamics, orbit, IGRF, atmosphere, disturbances, wheels, rods
+  sensors/                    IMU, magnetometer, sun sensor, star tracker
+  estimation.py               estimators that run on the flight-software side
+  control/                    control laws and attitude determination (TRIAD, QUEST)
+  fsw/                        message schema, generator, generated messages, ICD and flight-software runtime
+  analysis/                   single run and Monte Carlo
+  mission.py, verification.py reference mission, requirements and their checks
+  scenarios.py, buses.py      named scenarios and bus presets
+  catalog.py                  datasheet values with sources
+  education/                  Learn topics and quizzes
+  gui/                        the Tkinter application
+fsw_cpp/                      generated C++ message header and its round-trip test
+tests/                        golden-file, physics, interface, environment and requirement tests
+```
+
+Most parts are registries: control laws, estimators, sensors, disturbances, field models, scenarios, analyses, bus presets and Learn topics. To add one, append an entry, and the GUI picks it up.
+
+## Limitations
+
+The simulator is for teaching and analysis, not flight qualification.
+
+- The atmosphere is an exponential model with no solar-cycle variation.
+- The surface model ignores self-shadowing.
+- There is no GNSS receiver model: the flight software receives the true orbit.
+- The estimator is a simple rate-from-gyro design. An MEKF is planned, and until then two RefSat-6 requirements fail by design.

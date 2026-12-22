@@ -4,13 +4,25 @@ Golden-output pin for the simulation and Monte Carlo engines.
   python -m unittest tests.test_equivalence          # compare against tests/golden/baseline.npz
   python tests/test_equivalence.py --capture          # (re)write the golden file
 
-Each case is a deterministic run (seeded RNG, serial MC).  The golden file was
-captured from the code as it stood before the extensibility refactor, so this
-test proves the refactor kept the physics and the numbers.
+Each case is a deterministic run (seeded RNG, serial MC) with realistic sensors.
+
+History of the golden file:
+  • captured before the extensibility refactor, proving that refactor kept the numbers;
+  • recaptured when sensor models replaced the two global noise knobs
+    (mag_noise_nT, sun_noise_deg).  Each sensor now draws from its own random
+    stream and has biases, drift and outages, so noisy runs are not comparable
+    across that change.  tests/test_noise_free_pin.py proves the dynamics did
+    not change.
+  • unchanged when the flight software moved behind the message interface
+    (fsw/) and IGRF and disturbance torques were added: every case here runs
+    in LEGACY_ENVIRONMENT (fixed-dipole field for truth and onboard, no
+    disturbance torques), so the numbers still pin the engine.  The new physics
+    is tested in tests/test_environment.py.
 """
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -25,11 +37,17 @@ from spacecraft_ngc.physics.orbit import OrbitalElements
 from spacecraft_ngc.simulation import SimConfig, run_simulation
 from spacecraft_ngc.analysis import monte_carlo as mc_module
 from spacecraft_ngc.analysis.monte_carlo import MonteCarlo, run_campaign
-from spacecraft_ngc.control.laws import FreeTumble, BdotDetumble, PDPointing
+from spacecraft_ngc.control.laws import FreeTumble, BdotDetumble, PDPointing, PDWheels
+from spacecraft_ngc.estimation import RateFromGyro
+from spacecraft_ngc.fidelity import FIDELITIES
+from spacecraft_ngc.physics.reaction_wheel import WheelAssembly, default_wheels
+from spacecraft_ngc.sensors import default_sensors
 from spacecraft_ngc.utils.quaternions import euler_to_quat
 
 ARRAYS = ['t', 'r_eci', 'v_eci', 'q_hist', 'omega_hist', 'B_body_hist',
-          'm_cmd_hist', 'tau_hist', 'angle_error_hist', 'power_hist', 'eclipse_hist']
+          'm_cmd_hist', 'tau_hist', 'angle_error_hist', 'power_hist', 'eclipse_hist',
+          'm_req_hist', 'wheel_tau_req_hist', 'wheel_tau_hist', 'h_wheels_hist',
+          'q_est_hist', 'omega_est_hist', 'knowledge_error_deg']
 
 
 def _rods(extra=False):
@@ -39,10 +57,30 @@ def _rods(extra=False):
     return asm
 
 
+# The environment these goldens were captured in: field fixed in ECI, no disturbance torques.
+LEGACY_ENVIRONMENT = dict(fidelity=replace(FIDELITIES['Standard'], field_model='fixed_dipole'), disturbances=())
+
+
+def _estimator(**kw):
+    return RateFromGyro(reference_field='fixed_dipole', **kw)
+
+
 def _cfg(control, extra_rods=False, **kw):
-    base = dict(magnetorquers=_rods(extra_rods), control=control, duration_s=600.0, dt_out=10.0)
+    base = dict(magnetorquers=_rods(extra_rods), control=control, duration_s=600.0, dt_out=10.0,
+                estimator=_estimator(), **LEGACY_ENVIRONMENT)
     base.update(kw)
     return SimConfig(**base)
+
+
+def _noisier_sensors():
+    out = []
+    for s in default_sensors():
+        if s.kind == 'magnetometer':
+            s = replace(s, noise_nT=200.0)
+        if s.kind == 'sun_sensor':
+            s = replace(s, accuracy_deg=2.0)
+        out.append(s)
+    return tuple(out)
 
 
 Q_OFF = euler_to_quat(np.radians(30), np.radians(20), np.radians(10))
@@ -52,7 +90,7 @@ CASES = {
     'bdot_default':  lambda: (_cfg(BdotDetumble(), duration_s=600.0, dt_out=5.0), 1),
     'pd_quest':      lambda: (_cfg(PDPointing(), q0=Q_OFF, omega0=SLOW, duration_s=900.0), 2),
     'pd_triad':      lambda: (_cfg(PDPointing(), q0=Q_OFF, omega0=SLOW, duration_s=900.0,
-                                   attitude_det_method='triad'), 3),
+                                   estimator=_estimator(vector_method='triad')), 3),
     'none':          lambda: (_cfg(FreeTumble(), duration_s=300.0, dt_out=5.0), 4),
     'bdot_4rods':    lambda: (_cfg(BdotDetumble(), extra_rods=True), 5),
     'pd_4rods':      lambda: (_cfg(PDPointing(), extra_rods=True, q0=Q_OFF, omega0=SLOW), 6),
@@ -61,7 +99,10 @@ CASES = {
                                    orbital_elements=OrbitalElements(sma_km=6900, inc_deg=97.5,
                                                                    raan_deg=40, nu_deg=120),
                                    solar_panel_normals=[np.array([1., 0., 0.])],
-                                   mag_noise_nT=200.0, sun_noise_deg=2.0), 7),
+                                   sensors=_noisier_sensors()), 7),
+    'pd_wheels':     lambda: (_cfg(PDWheels(), q0=Q_OFF, omega0=SLOW, duration_s=600.0,
+                                   wheels=WheelAssembly(default_wheels()),
+                                   h_wheels0=np.array([0.01, -0.02, 0.005])), 8),
 }
 
 

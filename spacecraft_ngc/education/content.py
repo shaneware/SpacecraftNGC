@@ -135,7 +135,7 @@ TOPICS = {
             "Now transform to ECI using the attitude quaternion q (body → ECI):\n"
             "  B_ECI = R(q) @ B_body\n\n"
             "This is the field used by the attitude determination algorithm — "
-            "which expects the field in ECI to compare against the dipole model."
+            "which compares it with the onboard field model (IGRF, degree 8 by default) in ECI."
         ),
     },
 
@@ -297,27 +297,27 @@ TOPICS = {
         "icon": "🧲",
         "sections": [
             {
-                "heading": "The Tilted Dipole Model",
+                "heading": "The Dipole Approximation",
                 "body": (
-                    "Earth's magnetic field is dominated by a dipole originating in the "
-                    "liquid outer core.  The dipole axis is tilted ~11.5° from the "
-                    "geographic rotation axis, with the north magnetic pole currently "
-                    "near Ellesmere Island, Canada.\n\n"
+                    "Earth's magnetic field is dominated by a dipole generated in the "
+                    "liquid outer core.  In 2027 (IGRF-14) the dipole axis is tilted 9.1° from "
+                    "the geographic rotation axis; the 11.5° often quoted is the mid-20th-century "
+                    "value.  The pole drifts every year.\n\n"
                     "Dipole field formula at position r:\n"
                     "  B = (μ₀/4π) × M_E × [3(m̂·r̂)r̂ − m̂] / r³\n\n"
                     "where M_E ≈ 7.94×10²² A·m² is Earth's dipole moment.\n\n"
                     "Field strength at LEO (400–600 km altitude): 20–60 µT.\n"
                     "Equatorial: weaker (~20 µT).  Polar: stronger (~60 µT).\n\n"
-                    "The full IGRF model uses ~200 spherical harmonic terms.  For "
-                    "detumbling control design, the tilted dipole captures the key "
-                    "behavior: the field direction rotates as the spacecraft orbits, "
-                    "which allows magnetorquers to produce torques in all directions "
-                    "over time (orbit-averaged controllability)."
+                    "The simulator's truth is the full IGRF-14 model (195 coefficients, degree 13; "
+                    "see the IGRF topic).  The dipole term alone captures the behavior that matters "
+                    "for detumbling: the field direction rotates as the spacecraft orbits, which lets "
+                    "magnetorquers produce torque in every direction over time (orbit-averaged "
+                    "controllability).  Quick fidelity uses only that term."
                 ),
                 "key_points": [
-                    "Dipole tilt ~11.5° causes different field directions at different orbit positions.",
+                    "Dipole tilt (9.1° in 2027) gives different field directions around the orbit.",
                     "Field strength ∝ 1/r³ — higher altitude = weaker field = weaker torques.",
-                    "IGRF is the reference; tilted dipole is adequate for detumbling design.",
+                    "IGRF is the reference; the dipole term is adequate for detumbling design.",
                 ],
             },
             {
@@ -635,9 +635,9 @@ TOPICS = {
                     "Orbit insertion: Launch vehicle maneuver errors translate to "
                     "SMA uncertainty (±5 km is typical for rideshare).  This changes "
                     "orbital period and magnetic field strength/direction.\n\n"
-                    "Field model uncertainty: Dipole model vs. true IGRF differs by "
-                    "±5–10%.  This affects both control torque magnitude and "
-                    "attitude determination accuracy."
+                    "Field model uncertainty: a dipole differs from the full IGRF by "
+                    "±5–10%, and a degree-8 onboard model by tens of nT.  This affects "
+                    "both control torque magnitude and attitude determination accuracy."
                 ),
                 "key_points": [
                     "Draw independent noise realizations per run — don't reuse seeds.",
@@ -664,6 +664,14 @@ TOPICS = {
         ),
     },
 }
+
+from .sensor_topics import SENSOR_TOPICS  # noqa: E402  (sensors, estimation, wheels, fidelity)
+
+TOPICS.update(SENSOR_TOPICS)
+
+from .mission_topics import MISSION_TOPICS  # noqa: E402  (mission, environment, flight-software interface)
+
+TOPICS.update(MISSION_TOPICS)
 
 
 def get_topic_list() -> list[tuple[str, str, str]]:

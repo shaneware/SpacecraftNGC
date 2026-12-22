@@ -1,0 +1,94 @@
+# Flight-software interface: the single source of truth for every message that
+# crosses between the simulated spacecraft and the flight software (FSW).
+#
+#   python -m spacecraft_ngc.fsw.generate      # regenerate after editing this file
+#
+# Generated from this file:
+#   spacecraft_ngc/fsw/messages.py         Python dataclasses + byte packing
+#   fsw_cpp/include/ngc/messages.hpp       C++ structs + byte packing
+#   spacecraft_ngc/fsw/ICD.md              interface control document (field tables)
+#
+# Wire format: fields in the order listed, little-endian, no padding.
+#   f64 → 8-byte IEEE double, u8 → 1 byte, bool → 1 byte (0 or 1),
+#   enum → 1 byte holding the value's index.
+# `count` makes a fixed-length array; it may name a constant.
+#
+# Each step the simulation sends SensorFrame and GroundCommand; the FSW answers with
+# ActuatorCommand and Telemetry.  Fixed sizes mean the same bytes can cross a
+# function call, a C++ binding, or a UDP/serial link to a Raspberry Pi.
+
+[constants]
+MAX_WHEELS = { value = 6, doc = "Most reaction wheels the interface can carry" }
+
+[enums.KnowledgeSource]
+doc = "Where an estimated quantity came from"
+values = [
+  ["TRUTH", "truth"],
+  ["TRUTH_NO_GYRO", "truth (no gyro)"],
+  ["TRUTH_NO_MAGNETOMETER", "truth (no magnetometer)"],
+  ["INITIALIZED_FROM_TRUTH", "initialized from truth"],
+  ["GYRO", "gyro"],
+  ["MAGNETOMETER", "magnetometer"],
+  ["STAR_TRACKER", "star tracker"],
+  ["TRIAD", "TRIAD"],
+  ["QUEST", "QUEST"],
+  ["DEAD_RECKONING", "dead reckoning"],
+]
+
+[[message]]
+name = "SensorFrame"
+id = 1
+doc = "Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation."
+fields = [
+  { name = "t", type = "f64", unit = "s", doc = "Flight-computer time since the epoch" },
+  { name = "imu_valid", type = "bool", doc = "IMU sample usable" },
+  { name = "imu_fresh", type = "bool", doc = "A new IMU sample arrived since the last step" },
+  { name = "imu_omega", type = "f64", count = 3, unit = "rad/s", doc = "Gyro rate, body axes (bias and noise included)" },
+  { name = "imu_accel", type = "f64", count = 3, unit = "m/s²", doc = "Specific force at the IMU, body axes" },
+  { name = "mag_valid", type = "bool", doc = "Magnetometer sample usable" },
+  { name = "mag_fresh", type = "bool", doc = "A new magnetometer sample arrived since the last step" },
+  { name = "mag_B", type = "f64", count = 3, unit = "T", doc = "Measured field, body axes" },
+  { name = "sun_valid", type = "bool", doc = "Sun sensor has the Sun (false in eclipse or outside its field of view)" },
+  { name = "sun_fresh", type = "bool", doc = "A new sun-sensor sample arrived since the last step" },
+  { name = "sun_s", type = "f64", count = 3, unit = "-", doc = "Unit vector to the Sun, body axes" },
+  { name = "star_valid", type = "bool", doc = "Star tracker has an attitude solution" },
+  { name = "star_fresh", type = "bool", doc = "A new star-tracker solution arrived since the last step" },
+  { name = "star_q", type = "f64", count = 4, unit = "-", doc = "Measured attitude, body to ECI, [x y z w]" },
+  { name = "n_wheels", type = "u8", unit = "-", doc = "Wheels fitted; only the first n_wheels entries of wheel_h are meaningful" },
+  { name = "wheel_h", type = "f64", count = "MAX_WHEELS", unit = "N·m·s", doc = "Momentum of each wheel from its tachometer" },
+  { name = "gnss_r", type = "f64", count = 3, unit = "m", doc = "Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here)" },
+  { name = "gnss_v", type = "f64", count = 3, unit = "m/s", doc = "Velocity, ECI (true orbit, as gnss_r)" },
+  { name = "sim_truth_q", type = "f64", count = 4, unit = "-", doc = "SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it" },
+  { name = "sim_truth_omega", type = "f64", count = 3, unit = "rad/s", doc = "SIMULATION ONLY: true body rate" },
+  { name = "sim_truth_B", type = "f64", count = 3, unit = "T", doc = "SIMULATION ONLY: true field, body axes" },
+]
+
+[[message]]
+name = "GroundCommand"
+id = 2
+doc = "What the ground (or onboard guidance, later) asks the flight software to do."
+fields = [
+  { name = "q_target", type = "f64", count = 4, unit = "-", doc = "Target attitude, body to ECI, [x y z w]" },
+]
+
+[[message]]
+name = "ActuatorCommand"
+id = 3
+doc = "What the flight software asks of the actuators this step, body axes.  Hardware models allocate it to rods and wheels and apply their limits."
+fields = [
+  { name = "dipole", type = "f64", count = 3, unit = "A·m²", doc = "Magnetic dipole requested from the magnetorquers" },
+  { name = "wheel_torque", type = "f64", count = 3, unit = "N·m", doc = "Torque on the bus requested from the reaction wheels" },
+]
+
+[[message]]
+name = "Telemetry"
+id = 4
+doc = "What the flight software believes, and where each belief came from."
+fields = [
+  { name = "q_est", type = "f64", count = 4, unit = "-", doc = "Estimated attitude, body to ECI, [x y z w]" },
+  { name = "omega_est", type = "f64", count = 3, unit = "rad/s", doc = "Estimated body rate" },
+  { name = "B_est", type = "f64", count = 3, unit = "T", doc = "Field the controller used, body axes" },
+  { name = "q_source", type = "KnowledgeSource", doc = "Source of q_est" },
+  { name = "omega_source", type = "KnowledgeSource", doc = "Source of omega_est" },
+  { name = "B_source", type = "KnowledgeSource", doc = "Source of B_est" },
+]

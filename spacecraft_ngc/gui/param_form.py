@@ -1,25 +1,49 @@
 """
-Grid of labelled entries generated from a dataclass declared with `params.param`.
-Control laws and analyses get their GUI fields from this, so a new gain or
-dispersion parameter needs no GUI code.
+Grid of labelled inputs generated from a dataclass declared with `params.param`.
+Control laws, estimators, sensors and analyses get their GUI fields from this,
+so a new gain, error term or dispersion parameter needs no GUI code.
+
+  bool field          → checkbox
+  field with choices  → drop-down
+  anything else       → text entry (parsed back to the field's type)
 """
 
 import tkinter as tk
+from dataclasses import replace
 from tkinter import ttk
 
 from ..params import tunable_fields
 
 
-class ParamForm:
-    """Rows of (label, entry) in `parent`'s grid, starting at `row`."""
+def _is(f, t):
+    return f.type in (t, t.__name__)
 
-    def __init__(self, parent, cls, row: int):
-        self._cls = cls
+
+class ParamForm:
+    """Rows of (label, input) in `parent`'s grid, starting at `row`.
+
+    `source` is a dataclass or an instance.  Built from an instance, the form
+    starts from its values and `value()` returns a copy with the edits applied,
+    so fields without `param` (name, product, mount, …) are kept.
+    """
+
+    def __init__(self, parent, source, row: int):
+        self._cls = source if isinstance(source, type) else type(source)
+        self._obj = None if isinstance(source, type) else source
         self._vars = {}
-        for f in tunable_fields(cls):
+        for f in tunable_fields(self._cls):
             ttk.Label(parent, text=f.metadata['label']).grid(row=row, column=0, sticky='w', pady=1)
-            var = tk.StringVar(value=str(float(f.default) if f.type in (float, 'float') else f.default))
-            ttk.Entry(parent, textvariable=var, width=10).grid(row=row, column=1, sticky='ew', padx=4)
+            current = getattr(self._obj, f.name) if self._obj is not None else f.default
+            if _is(f, bool):
+                var = tk.BooleanVar(value=current)
+                ttk.Checkbutton(parent, variable=var).grid(row=row, column=1, sticky='w', padx=4)
+            elif f.metadata.get('choices'):
+                var = tk.StringVar(value=current)
+                ttk.Combobox(parent, textvariable=var, values=list(f.metadata['choices']),
+                             state='readonly', width=9).grid(row=row, column=1, sticky='ew', padx=4)
+            else:
+                var = tk.StringVar(value=self._text(f, current))
+                ttk.Entry(parent, textvariable=var, width=10).grid(row=row, column=1, sticky='ew', padx=4)
             self._vars[f.name] = (f, var)
             row += 1
             if f.metadata['hint']:
@@ -28,11 +52,24 @@ class ParamForm:
                 row += 1
         self.next_row = row
 
+    @staticmethod
+    def _text(f, v):
+        return str(float(v)) if _is(f, float) else str(v)
+
+    def load(self, obj):
+        """Show the values of `obj` (an instance of this form's dataclass)."""
+        for name, (f, var) in self._vars.items():
+            v = getattr(obj, name)
+            var.set(v if _is(f, bool) or f.metadata.get('choices') else self._text(f, v))
+        if self._obj is not None:
+            self._obj = obj
+
     def value(self):
-        """The dataclass built from what the user typed (ValueError on bad input)."""
+        """The dataclass built from the inputs (ValueError on bad input)."""
         kwargs = {}
         for name, (f, var) in self._vars.items():
-            text = var.get()
-            kwargs[name] = (int(float(text)) if f.type in (int, 'int') else
-                            float(text) if f.type in (float, 'float') else text)
-        return self._cls(**kwargs)
+            v = var.get()
+            kwargs[name] = (bool(v) if _is(f, bool) else
+                            int(float(v)) if _is(f, int) else
+                            float(v) if _is(f, float) else v)
+        return replace(self._obj, **kwargs) if self._obj is not None else self._cls(**kwargs)
