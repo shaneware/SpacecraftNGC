@@ -2,19 +2,28 @@
 
 # Flight-software interface control document
 
-The messages exchanged every flight-software step between the simulated spacecraft and the
-flight software.  Each step the simulation sends **SensorFrame** and **GroundCommand**; the
-flight software answers with **ActuatorCommand** and **Telemetry**.
+The messages exchanged between the simulated spacecraft and the flight software.  Before the
+first step the simulation sends **FswParams**, the flight parameter table.  Each step it sends
+**SensorFrame** and **GroundCommand**; the flight software answers with **ActuatorCommand** and
+**Telemetry**.
 
 Wire format: fields in the order listed, little-endian, no padding. `f64` is an 8-byte IEEE
 double, `u8` and `bool` are one byte (bool is 0 or 1), and an enum is one byte holding the
 value's index.
+
+Stream framing (pipe, serial or UDP): each message is preceded by its id as a little-endian
+`u16`.  Every message has a fixed size, so the id also says how many bytes follow.  The flight
+software answers FswParams with FswInitResult, and each SensorFrame + GroundCommand pair with
+ActuatorCommand then Telemetry.
 
 ## Constants
 
 | Name | Value | Meaning |
 |---|---|---|
 | `MAX_WHEELS` | 6 | Most reaction wheels the interface can carry |
+| `WHEEL_AXES` | 18 | 3 × MAX_WHEELS: one spin axis (x y z) per wheel |
+| `IGRF_NMAX` | 13 | Highest degree of the onboard geomagnetic model |
+| `IGRF_COEFFS` | 196 | (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m |
 
 ## Enum `KnowledgeSource`
 
@@ -37,6 +46,105 @@ Where an estimated quantity came from.
 | 12 | `MEKF_SUN` | MEKF: sun sensor update |
 | 13 | `MEKF_MAG` | MEKF: magnetometer only |
 | 14 | `MEKF_GYRO` | MEKF: gyro propagation only |
+
+## Enum `EstimatorKind`
+
+Which estimator the flight software runs.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `PERFECT` | perfect knowledge (simulation truth) |
+| 1 | `RATE_FROM_GYRO` | sensor feedback, rate from gyro |
+| 2 | `MEKF` | MEKF: attitude and gyro bias |
+
+## Enum `VectorMethod`
+
+How rate-from-gyro turns the Sun and field vectors into an attitude.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `QUEST` | QUEST |
+| 1 | `TRIAD` | TRIAD |
+
+## Enum `FieldModelKind`
+
+The onboard geomagnetic model the estimators use as a reference.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `IGRF` | IGRF from the uplinked coefficients |
+| 1 | `FIXED_DIPOLE` | tilted dipole fixed in ECI (legacy) |
+
+## Enum `ControlLawKind`
+
+Which control law the flight software runs.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `FREE_TUMBLE` | no control |
+| 1 | `BDOT` | B-dot detumbling |
+| 2 | `RATE_DAMPING` | gyro rate damping |
+| 3 | `PD_MAGNETIC` | PD pointing, magnetorquers |
+| 4 | `PD_WHEELS` | PD pointing, reaction wheels, magnetic momentum dumping |
+| 5 | `CAL_MANEUVER` | calibration maneuver, reaction wheels |
+
+## Enum `InitStatus`
+
+Result of loading a flight parameter table.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `OK` | accepted |
+| 1 | `BAD_PERIOD` | control period not positive |
+| 2 | `BAD_ENUM` | an enum byte outside its range |
+| 3 | `TOO_MANY_WHEELS` | more wheels than MAX_WHEELS |
+| 4 | `BAD_IGRF_DEGREE` | IGRF degree outside 1 to IGRF_NMAX |
+
+## `FswParams` (id 5, 3541 bytes)
+
+The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
+
+| Offset | Field | Type | Unit | Meaning |
+|---|---|---|---|---|
+| 0 | `dt` | f64 | s | Control period: time between steps |
+| 8 | `epoch_jd` | f64 | day | Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle |
+| 16 | `inertia` | f64[9] | kg·m² | Spacecraft inertia, body axes, row by row |
+| 88 | `n_wheels` | u8 | - | Wheels fitted |
+| 89 | `wheel_axes` | f64[WHEEL_AXES] | - | Unit spin axis of each wheel, body axes, wheel by wheel |
+| 233 | `estimator` | EstimatorKind | - | Estimator to run |
+| 234 | `use_gyro` | bool | - | Rate from gyro: rate feedback from the gyro (else truth) |
+| 235 | `use_magnetometer` | bool | - | Rate from gyro: field feedback from the magnetometer (else truth) |
+| 236 | `use_star_tracker` | bool | - | Rate from gyro: attitude from the star tracker |
+| 237 | `use_vector_method` | bool | - | Rate from gyro: attitude from the Sun and field vectors |
+| 238 | `vector_method` | VectorMethod | - | Rate from gyro: vector attitude method |
+| 239 | `mekf_use_star` | bool | - | MEKF: update from the star tracker (false also when none is fitted) |
+| 240 | `mekf_use_sun` | bool | - | MEKF: update from the sun sensor |
+| 241 | `mekf_use_mag` | bool | - | MEKF: update from the magnetometer |
+| 242 | `mekf_sigma_v` | f64 | rad/√s | MEKF: gyro rate-noise density |
+| 250 | `mekf_sigma_u` | f64 | rad/s/√s | MEKF: gyro bias random-walk density |
+| 258 | `mekf_bias_var0` | f64 | rad²/s² | MEKF: initial bias variance per axis |
+| 266 | `mekf_R_star` | f64[9] | rad² | MEKF: star-tracker attitude noise covariance, body axes, row by row |
+| 338 | `mekf_sun_sigma` | f64 | rad | MEKF: sun-sensor direction error, 1σ |
+| 346 | `mekf_mag_sigma` | f64 | rad | MEKF: magnetometer direction error per axis, 1σ |
+| 354 | `field_model` | FieldModelKind | - | Onboard reference field model |
+| 355 | `igrf_nmax` | u8 | - | Degree of the onboard IGRF (at most IGRF_NMAX) |
+| 356 | `igrf_g` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized g(n, m) at the epoch |
+| 1924 | `igrf_h` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized h(n, m) at the epoch |
+| 3492 | `control` | ControlLawKind | - | Control law to run |
+| 3493 | `ctrl_kp` | f64 | N·m | Proportional gain (PD laws) |
+| 3501 | `ctrl_kd` | f64 | N·m·s | Derivative gain (PD laws, calibration maneuver) |
+| 3509 | `ctrl_gain` | f64 | law-specific | B-dot k (A·m²·s/T), rate-damping k (N·m·s) or momentum-dump k (1/s) |
+| 3517 | `ctrl_m_max` | f64 | A·m² | Dipole limit |
+| 3525 | `ctrl_rate` | f64 | rad/s | Wheel PD slew-rate limit, or calibration-maneuver rate amplitude |
+| 3533 | `ctrl_period` | f64 | s | Calibration-maneuver base period |
+
+## `FswInitResult` (id 6, 1 bytes)
+
+The flight software's answer to FswParams: whether it accepted the table.
+
+| Offset | Field | Type | Unit | Meaning |
+|---|---|---|---|---|
+| 0 | `status` | InitStatus | - | OK, or the first problem found in the table |
 
 ## `SensorFrame` (id 1, 321 bytes)
 

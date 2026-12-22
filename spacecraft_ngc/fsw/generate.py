@@ -206,12 +206,18 @@ def cpp_source(constants, enums, messages) -> str:
 
 def icd_source(constants, enums, messages) -> str:
     out = [f'<!-- {BANNER} -->', '', '# Flight-software interface control document', '',
-           'The messages exchanged every flight-software step between the simulated spacecraft and the',
-           'flight software.  Each step the simulation sends **SensorFrame** and **GroundCommand**; the',
-           'flight software answers with **ActuatorCommand** and **Telemetry**.', '',
+           'The messages exchanged between the simulated spacecraft and the flight software.  Before the',
+           'first step the simulation sends **FswParams**, the flight parameter table.  Each step it sends',
+           '**SensorFrame** and **GroundCommand**; the flight software answers with **ActuatorCommand** and',
+           '**Telemetry**.', '',
            'Wire format: fields in the order listed, little-endian, no padding. `f64` is an 8-byte IEEE',
            'double, `u8` and `bool` are one byte (bool is 0 or 1), and an enum is one byte holding the',
-           "value's index.", '', '## Constants', '', '| Name | Value | Meaning |', '|---|---|---|']
+           "value's index.", '',
+           'Stream framing (pipe, serial or UDP): each message is preceded by its id as a little-endian',
+           '`u16`.  Every message has a fixed size, so the id also says how many bytes follow.  The flight',
+           'software answers FswParams with FswInitResult, and each SensorFrame + GroundCommand pair with',
+           'ActuatorCommand then Telemetry.', '',
+           '## Constants', '', '| Name | Value | Meaning |', '|---|---|---|']
     for name, c in constants.items():
         out.append(f"| `{name}` | {c['value']} | {c['doc']} |")
     for name, e in enums.items():

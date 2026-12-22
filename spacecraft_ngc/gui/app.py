@@ -290,7 +290,15 @@ class SpacecraftNgcApp:
                 self._progress_queue.put((frac * 100, status))
 
         def _worker():
-            self._result_queue.put((analysis, analysis.run(cfg, _progress)))
+            try:
+                if cfg.fsw_target == 'cpp':
+                    from ..fsw.cpp import executable
+                    _progress(0.0, "Checking the C++ flight-software build (the first build downloads "
+                                   "Eigen and GoogleTest and takes a few minutes)...")
+                    executable()
+                self._result_queue.put((analysis, analysis.run(cfg, _progress)))
+            except Exception as e:          # report it; a thread's exception would otherwise vanish
+                self._result_queue.put((None, e))
 
         self._sim_thread = threading.Thread(target=_worker, daemon=True)
         self._sim_thread.start()
@@ -314,12 +322,15 @@ class SpacecraftNgcApp:
 
         try:
             analysis, result = self._result_queue.get_nowait()
-            self._on_done(analysis, result)
-            return
         except queue.Empty:
-            pass
-
-        self.root.after(100, self._poll_queue)
+            self.root.after(100, self._poll_queue)
+            return
+        if analysis is None:
+            self._set_running(False)
+            self._set_status("Simulation failed.")
+            messagebox.showerror("Simulation failed", f"{type(result).__name__}: {result}")
+        else:
+            self._on_done(analysis, result)
 
     def _on_done(self, analysis, result):
         self._progress_var.set(100)

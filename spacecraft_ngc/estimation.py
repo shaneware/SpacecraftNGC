@@ -150,6 +150,19 @@ def primary_sensors(cfg) -> dict:
 
 
 @dataclass(frozen=True)
+class MekfTuning:
+    sigma_v: float           # gyro rate-noise density (rad/√s)
+    sigma_u: float           # bias random-walk density (rad/s/√s)
+    bias_var0: float         # initial bias variance per axis (rad²/s²)
+    R_star: np.ndarray       # star-tracker attitude noise covariance (rad²); zeros if none is fitted
+    sun_sigma: float         # sun direction 1σ (rad)
+    mag_sigma: float         # field direction 1σ per axis (rad)
+    use_star: bool
+    use_sun: bool
+    use_mag: bool
+
+
+@dataclass(frozen=True)
 class MekfEstimator(Estimator):
     key = 'mekf'
     label = 'MEKF (attitude + gyro bias)'
@@ -169,34 +182,46 @@ class MekfEstimator(Estimator):
                                            hint='  ← 1 = sensor datasheets')
     reference_field: str = param('igrf8', 'Onboard field model', choices=tuple(FIELD_MODELS))
 
-    def start(self, cfg) -> EstimatorStep:
+    def tuning(self, cfg) -> 'MekfTuning':
+        """Filter noise from the sensor datasheets: the numbers both the Python and C++ filters use."""
         sensors = primary_sensors(cfg)
         imu = sensors.get('imu')
         if imu is None:
             raise ValueError('The MEKF needs an enabled IMU: it propagates the attitude with the gyro.')
         dt_ctrl = cfg.steps()[0]
-        # Tuning from the datasheets.  The flight software reads one gyro sample per step, and a
-        # sample's noise is ARW·√f, so over a step the attitude error grows by ARW·√f·dt.
+        # The flight software reads one gyro sample per step, and a sample's noise is ARW·√f,
+        # so over a step the attitude error grows by ARW·√f·dt.
         arw = imu.gyro_arw_deg_rthr * DEG / 60.0
         sigma_v = arw * np.sqrt(imu.rate_hz * max(dt_ctrl, 1.0 / imu.rate_hz)) * self.process_noise_scale
         bias_sigma = imu.gyro_bias_instability_deg_hr * DEG / 3600.0
         sigma_u = bias_sigma * np.sqrt(2.0 / imu.gyro_bias_tau_s) * self.process_noise_scale
-        P_bias0 = ((imu.gyro_turn_on_bias_deg_s * DEG) ** 2 + bias_sigma ** 2) * np.eye(3)
         m = self.measurement_noise_scale
         star, sun = sensors.get('star_tracker'), sensors.get('sun_sensor')
+        R_star = np.zeros((3, 3))
         if star is not None:
             bore = star.mount.axis
             R_star = m ** 2 * ((star.cross_boresight_arcsec * ARCSEC) ** 2 * (np.eye(3) - np.outer(bore, bore))
                                + (star.roll_arcsec * ARCSEC) ** 2 * np.outer(bore, bore))
-        sun_sigma = m * (sun.accuracy_deg if sun is not None else 1.0) * DEG
+        return MekfTuning(
+            sigma_v=sigma_v, sigma_u=sigma_u,
+            bias_var0=(imu.gyro_turn_on_bias_deg_s * DEG) ** 2 + bias_sigma ** 2,
+            R_star=R_star,
+            sun_sigma=m * (sun.accuracy_deg if sun is not None else 1.0) * DEG,
+            mag_sigma=m * self.mag_sigma_deg * DEG,
+            use_star=self.use_star_tracker and star is not None,
+            use_sun=self.use_sun_sensor and sun is not None,
+            use_mag=self.use_magnetometer and 'magnetometer' in sensors)
+
+    def start(self, cfg) -> EstimatorStep:
+        tune = self.tuning(cfg)
+        sigma_v, sigma_u, R_star = tune.sigma_v, tune.sigma_u, tune.R_star
+        P_bias0 = tune.bias_var0 * np.eye(3)
+        sun_sigma, mag_sigma = tune.sun_sigma, tune.mag_sigma
         R_sun = sun_sigma ** 2 / 2 * np.eye(3)          # the sun model's error angle splits over two axes
-        mag_sigma = m * self.mag_sigma_deg * DEG
         R_mag = mag_sigma ** 2 * np.eye(3)
         onboard_field = field_model(self.reference_field, cfg.epoch_jd)
         epoch_jd = cfg.epoch_jd
-        use_star = self.use_star_tracker and star is not None
-        use_sun = self.use_sun_sensor and sun is not None
-        use_mag = self.use_magnetometer and 'magnetometer' in sensors
+        use_star, use_sun, use_mag = tune.use_star, tune.use_sun, tune.use_mag
         state = {'filter': None, 'omega': None}
 
         def unit(v):

@@ -174,23 +174,22 @@ class SimResult:
 
 def run_simulation(cfg: SimConfig,
                    progress_callback: Callable[[float], None] = None,
-                   rng: np.random.Generator = None) -> SimResult:
+                   rng: np.random.Generator = None,
+                   fsw=None) -> SimResult:
     """
     Run a single NGC simulation.
 
     rng seeds every random process in the run; each sensor gets its own child
     stream, so changing one sensor never changes another's noise.
+
+    fsw: a flight-software target to use instead of starting cfg.fsw_target (the
+    back-to-back test passes a recorder).  The run closes it at the end.
     """
     if rng is None:
         rng = np.random.default_rng()
 
-    sc, asm, wheels, fid = cfg.spacecraft, cfg.magnetorquers, cfg.wheels, cfg.fidelity
-    I = sc.I.copy()
-    I_inv = np.linalg.inv(I)
-    lengths = (sc.length_x, sc.length_y, sc.length_z)
-    n_wheels = len(wheels.wheels)
-    A = wheels.axes if n_wheels else None
-
+    fid = cfg.fidelity
+    n_wheels = len(cfg.wheels.wheels)
     r0, v0 = elements_to_eci(cfg.orbital_elements)
     h0 = np.zeros(n_wheels) if cfg.h_wheels0 is None else np.asarray(cfg.h_wheels0, float)
     state = np.concatenate([r0, v0, quat_normalize(cfg.q0.copy()), cfg.omega0.copy(), h0])
@@ -200,7 +199,21 @@ def run_simulation(cfg: SimConfig,
     primary = {}                                       # first enabled sensor of each kind feeds the frame
     for s, run in zip(sensors, runs):
         primary.setdefault(s.kind, run)
-    fsw = start_fsw(cfg)
+    if fsw is None:
+        fsw = start_fsw(cfg)
+    try:
+        return _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state)
+    finally:
+        fsw.close()
+
+
+def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
+    sc, asm, wheels, fid = cfg.spacecraft, cfg.magnetorquers, cfg.wheels, cfg.fidelity
+    I = sc.I.copy()
+    I_inv = np.linalg.inv(I)
+    lengths = (sc.length_x, sc.length_y, sc.length_z)
+    n_wheels = len(wheels.wheels)
+    A = wheels.axes if n_wheels else None
     command = GroundCommand(q_target=np.asarray(cfg.q_desired, float))
 
     control_dt, per_out = cfg.steps()

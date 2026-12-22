@@ -241,6 +241,22 @@ def check_sim_impulse(duration_s: float = 600.0) -> CheckResult:
                        f'|impulse| {np.linalg.norm(impulse):.2e} N·m·s over {duration_s:.0f} s at 300 km')
 
 
+def check_cpp_back_to_back() -> CheckResult:
+    """SIM-004: replay Python runs' inputs into the C++ flight software; every output must agree."""
+    from .fsw import back_to_back as bb
+    from .fsw.cpp import CppUnavailable
+    try:
+        results = [(name, bb.back_to_back(cfg)) for name, cfg in bb.cases()]
+    except CppUnavailable as e:
+        return CheckResult(False, 'not run', f'no C++ build: {str(e).splitlines()[0]}')
+    failed = [name for name, c in results if not c.passed]
+    worst = max(c.worst_relative for _, c in results)
+    steps = sum(c.steps for _, c in results)
+    return CheckResult(not failed, f'{worst:.1e} worst relative difference',
+                       f'{len(results)} estimator/law pairings, {steps} steps; tolerance {bb.TOLERANCE:.0e}' +
+                       (f'; failed: {", ".join(failed)}' if failed else '; sources and counts identical'))
+
+
 CHECKS: dict[str, Callable[[], CheckResult]] = {
     'detumble': check_detumble,
     'pointing_hold': check_pointing_hold,
@@ -253,6 +269,7 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'fsw_interface': check_fsw_interface,
     'sim_igrf': check_sim_igrf,
     'sim_impulse': check_sim_impulse,
+    'cpp_back_to_back': check_cpp_back_to_back,
 }
 FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse')
 

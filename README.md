@@ -47,13 +47,15 @@ They include noise, bias, quantization, sample rates, and availability limits su
 
 **Reference mission and requirements**
 - RefSat-6, a 6U Earth-observation mission in a 500 km sun-synchronous orbit.
-- 20 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
+- 21 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
 
-**Flight-software interface**
-- The flight software talks to the simulator only through four generated messages.
-- The same flight software can therefore be tested in-process, through its byte format, and later as C++ or on a Raspberry Pi.
+**Flight software in Python and C++**
+- The flight software talks to the simulator only through generated, fixed-size messages: a parameter table once at start, then sensor data in and commands and telemetry out each step.
+- The whole flight software also exists in C++ (`fsw_cpp/`): every estimator and control law, the MEKF, the onboard IGRF model. It runs under flight rules: no heap allocation after start-up (tested), no exceptions, warnings as errors.
+- In the simulator the C++ runs as a separate Linux process (inside WSL on Windows) that exchanges the same messages over pipes: software in the loop.
+- A back-to-back test replays Python runs' inputs into the C++ and compares every output. They agree to 8e-14 (requirement SIM-004).
 
-**Learning content**: 22 topics with worked examples and quizzes, from reference frames through Kalman filtering, observability and ground calibration.
+**Learning content**: 26 topics with worked examples and quizzes, from reference frames through Kalman filtering and ground calibration to C++ for flight software.
 
 ## Install and launch
 
@@ -96,7 +98,7 @@ The window has three columns.
   - High: about 2.5 min per orbit.
 
   It also has the **Disturbance Torques** checkboxes.
-- **Control**: the control law and its gains, the **State Estimation** choice with a feedback checkbox per sensor, and **Flight Software → Runs**, which sets where the flight software executes.
+- **Control**: the control law and its gains, the **State Estimation** choice with a feedback checkbox per sensor, and **Flight Software → Runs**, which sets where the flight software executes: Python in process, Python through the byte format, or the C++ process. The first C++ run in a session checks the build; if the C++ cannot be built or started, a dialog says why.
 - **Sensors**: each sensor's error model. **Datasheet…** shows every value and its source, and **Enable** turns the sensor on or off.
 - **Monte Carlo**: the number of runs and the dispersions.
 - **Init State**: initial attitude, body rates and wheel momentum.
@@ -105,7 +107,7 @@ At the bottom are **▶ Run Simulation**, **■ Stop** and **🎲 Monte Carlo**.
 
 ### Center: see what happened
 
-A 3D view of the spacecraft and Earth, with playback controls, sits beside four plot pages:
+A 3D view of the spacecraft and Earth, with playback controls, sits beside five plot pages:
 
 - **Attitude & Power**: attitude error, body rates, magnetic field and power.
 - **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability. With the MEKF it adds the estimated gyro bias and a NEES panel that says whether the filter is consistent, overconfident or underconfident.
@@ -117,7 +119,7 @@ The status bar summarizes the run: settling time, residual rate, knowledge error
 
 ### Right: learn
 
-- **📖 Learn**: 22 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements and the flight-software interface.
+- **📖 Learn**: 26 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface and C++ for flight software.
 - **Quiz**: questions for the topic you're reading.
 
 **File → Reset to Defaults** restores the starting configuration at any time.
@@ -164,11 +166,19 @@ python -m spacecraft_ngc.verification ADCS-001 --markdown results.md
 python -m spacecraft_ngc.fsw.generate
 python -m spacecraft_ngc.fsw.generate --check      # fails if generated files are stale
 
-# Run the test suite (about one minute)
+# Build and test the C++ flight software (Linux, or WSL on Windows; the first build downloads Eigen and GoogleTest)
+python -m spacecraft_ngc.fsw.cpp build
+python -m spacecraft_ngc.fsw.cpp test
+python -m spacecraft_ngc.fsw.cpp bench            # time one step through the pipe
+
+# Compare the C++ flight software with the Python reference (about two minutes)
+python -m spacecraft_ngc.fsw.back_to_back
+
+# Run the test suite (a few minutes)
 python -m unittest discover -s tests
 ```
 
-The C++ round-trip test compiles the generated header with g++ (C++20). On Windows it uses g++ inside WSL, and it is skipped when no compiler is found.
+[CPP_FLIGHT_SOFTWARE.md](CPP_FLIGHT_SOFTWARE.md) is the guide to the C++: setup, running it from the GUI, the command line and Python, changing it, and troubleshooting. The C++ needs g++ (C++20) on Linux, or inside WSL on Windows. CMake and Ninja are installed per user without root if missing (`fsw_cpp/tools/setup_wsl_tools.sh`). The build goes to `~/.cache/spacecraftngc/fsw_cpp-build` in the Linux file system. Tests that need the C++ are skipped when it can't be built.
 
 ## Project layout
 
@@ -182,14 +192,15 @@ spacecraft_ngc/
   consistency.py              NEES and NIS: is a filter's covariance honest?
   ground/                     ground calibration tools that work from downlinked telemetry only
   control/                    control laws and attitude determination (TRIAD, QUEST)
-  fsw/                        message schema, generator, generated messages, ICD and flight-software runtime
+  fsw/                        message schema and generator, ICD, parameter table (uplink), runtime targets, C++ process client, back-to-back test
   analysis/                   single run and Monte Carlo
   mission.py, verification.py reference mission, requirements and their checks
   scenarios.py, buses.py      named scenarios and bus presets
   catalog.py                  datasheet values with sources
   education/                  Learn topics and quizzes
   gui/                        the Tkinter application
-fsw_cpp/                      generated C++ message header and its round-trip test
+CPP_FLIGHT_SOFTWARE.md        guide to building, running and changing the C++ flight software
+fsw_cpp/                      the C++ flight software: CMake project, include/ngc, src, the ngc_fsw process, GoogleTest tests
 tests/                        golden-file, physics, interface, environment and requirement tests
 ```
 
@@ -202,5 +213,5 @@ The simulator is for teaching and analysis, not flight qualification.
 - The atmosphere is an exponential model with no solar-cycle variation.
 - The surface model ignores self-shadowing.
 - There is no GNSS receiver model: the flight software receives the true orbit.
-- Calibrations are fitted but not yet uploaded to the flight software. That needs a flight parameter table, planned with the C++ flight software.
+- Calibrations are fitted but not yet uploaded to the flight software. The parameter table exists, but each run draws new constant sensor errors, so a calibration from one run would not fit the next. Persistent per-unit errors come with Phase 5.
 - Two RefSat-6 requirements still fail by design, pending later phases: pointing (control design) and whole-orbit knowledge (nadir pointing).

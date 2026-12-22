@@ -183,6 +183,10 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'Knowledge budgets, fault detection and the controller all trust the filter\'s covariance.  An '
       'overconfident filter ignores good measurements and can diverge without warning.',
       'Analysis', 2, check='mekf_consistency'),
+    R('SIM-004', 'The C++ flight software shall reproduce the Python reference flight software: on the same '
+      'inputs every real-valued output shall agree within 1e-9 (relative), and every knowledge source shall match.',
+      'The C++ is what flies; the Python is what every analysis was run on.  Agreement lets the analyses stand '
+      'for the flight code.', 'Test', 3, check='cpp_back_to_back'),
 )
 del R
 
