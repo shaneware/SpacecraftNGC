@@ -217,9 +217,13 @@ class EducationPanel(ttk.Frame):
                                      width=10, state='disabled')
         self._next_btn.pack(side='left', padx=4)
 
-        self._restart_btn = ttk.Button(btn_row, text="Restart",
+        # Restart on its own row: the quiz column is narrow, and a third button on the row
+        # above was pushed past its edge.
+        restart_row = ttk.Frame(f)
+        restart_row.pack(fill='x', pady=(0, 6))
+        self._restart_btn = ttk.Button(restart_row, text="Restart",
                                         command=self._restart_quiz, width=10)
-        self._restart_btn.pack(side='right', padx=4)
+        self._restart_btn.pack(side='left', padx=4)
 
         # Difficulty badge
         self._diff_label = ttk.Label(f, text="", font=('Helvetica', 8, 'italic'))

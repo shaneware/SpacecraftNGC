@@ -31,6 +31,7 @@ void Controller::init(const FswParams& p) {
     c.period = p.ctrl_period;
     c.spin = p.ctrl_spin;
     c.spin_axis = Vec3(p.array_axis[0], p.array_axis[1], p.array_axis[2]);
+    c.wp = gains_from_params(p);
     Mat3 I;
     for (Eigen::Index i = 0; i < 3; ++i)   // row by row on the wire; see MekfEstimator::init
         for (Eigen::Index j = 0; j < 3; ++j) I(i, j) = p.inertia[static_cast<std::size_t>(3 * i + j)];
@@ -50,6 +51,8 @@ void Controller::configure(const LawConfig& c, const Mat3& inertia) {
     I_ = inertia;
     has_b_prev_ = false;
     clock_ = 0.0;
+    has_q_ref_ = false;
+    pointing_law_.configure(c.wp, inertia);
 }
 
 ControlOutput Controller::step(const ControlInputs& in) {
@@ -63,6 +66,7 @@ ControlOutput Controller::step(const ControlInputs& in) {
         case ControlLawKind::PD_WHEELS: return pd_wheels(in);
         case ControlLawKind::CAL_MANEUVER: return cal_maneuver(in);
         case ControlLawKind::SUN_SAFE: return sun_safe(in);
+        case ControlLawKind::WHEEL_POINTING: return wheel_pointing(in);
     }
     return {};   // not reached; some compilers warn without it
 }
@@ -146,24 +150,37 @@ ControlOutput Controller::pd_wheels(const ControlInputs& in) const {
 }
 
 // Calibration maneuver: sinusoidal body rates about all three axes, with periods in the
-// ratio 1 : 1.37 : 1.81 so the rate vector sweeps many directions.  Rate tracking with
-// feedforward:  τ = I ω̇_cmd − Kd (ω − ω_cmd) + ω × (Iω + h).
+// ratio 1 : 1.37 : 1.81 so the rate vector sweeps many directions.  It is an attitude
+// profile: q_ref starts at the first attitude estimate and is integrated from ω_cmd, and
+//   τ = I ω̇_cmd − Kd (ω − ω_cmd) − Kp e + ω × (Iω + h),   e = 2·vec(q_ref⁻¹ ⊗ q).
+// Rate tracking alone lets every rate error (an uncalibrated gyro's bias) turn into
+// attitude drift, so the star tracker would look somewhere different on every pass.
 ControlOutput Controller::cal_maneuver(const ControlInputs& in) {
     ControlOutput out;
     const double t = clock_;
     clock_ += in.dt;
+    if (!has_q_ref_) {        // latch on the first step after configure(): state, not a static
+        q_ref_ = in.q;
+        has_q_ref_ = true;
+    }
     const Vec3 ratio(1.0, 1.37, 1.81);
     const Vec3 phase(0.0, 1.0, 2.0);
-    Vec3 freq, w_cmd, w_dot_cmd;
+    Vec3 freq, w_cmd, w_dot_cmd, rot;
     for (Eigen::Index i = 0; i < 3; ++i) {
         freq(i) = 2.0 * kPi / (period_ * ratio(i));   // 2π / (P·ratio), rounded as in Python
         const double arg = freq(i) * t + phase(i);
         w_cmd(i) = rate_ * std::sin(arg);
         w_dot_cmd(i) = rate_ * freq(i) * std::cos(arg);
+        // The exact integral of A·sin(f t + φ) over this step, per axis.  Applied below as
+        // one rotation: the axes do not commute, but over 0.1–1 s the difference is tiny.
+        rot(i) = rate_ / freq(i) * (std::cos(arg) - std::cos(freq(i) * (t + in.dt) + phase(i)));
     }
+    const Vec3 e = 2.0 * attitude_error(q_ref_, in.q).head<3>();   // small-angle error, body axes
     const Vec3& w = in.omega;
     const Vec3 Iw = I_ * w;
-    out.wheel_torque = I_ * w_dot_cmd - kd_ * (w - w_cmd) + w.cross(Iw + in.h_wheels);
+    out.wheel_torque = I_ * w_dot_cmd - kd_ * (w - w_cmd) - kp_ * e + w.cross(Iw + in.h_wheels);
+    // Advance after use: this step's error is against the reference at its start time.
+    q_ref_ = quat_normalize(quat_mult(q_ref_, small_rotation(rot)));
     return out;
 }
 
@@ -189,6 +206,17 @@ ControlOutput Controller::sun_safe(const ControlInputs& in) {
         m = m + in.B.cross(tau) / B2;
     }
     out.dipole = clip_norm(m, m_max_);
+    return out;
+}
+
+// Gain-matrix wheel pointing (PD, PID or LQR gains from the ground): see pointing.hpp.
+ControlOutput Controller::wheel_pointing(const ControlInputs& in) {
+    const PointingOutput p = pointing_law_.step(in);
+    ControlOutput out;
+    out.dipole = p.dipole;
+    out.wheel_torque = p.wheel_torque;
+    out.tau_int = p.tau_int;
+    out.tau_ff = p.tau_ff;
     return out;
 }
 

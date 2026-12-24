@@ -27,7 +27,7 @@ class Spec:
 @dataclass(frozen=True)
 class Datasheet:
     product: str           # "Vendor Model", shown to the user
-    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'css' | 'wheel' | 'torque_rod'
+    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'css' | 'wheel' | 'torque_rod' | 'imager'
     specs: dict = field(default_factory=dict)   # key -> Spec
     summary: str = ''
 
@@ -55,6 +55,7 @@ ADI_ADIS16501_PDF = 'https://www.analog.com/media/en/technical-documentation/dat
 AERO_VISTA_CAL = 'https://gi.copernicus.org/articles/12/201/2023/'
 NSS_ROD = 'https://www.cubesatshop.com/wp-content/uploads/2016/06/NewSpace-Magnetorquer-Rod_7b.pdf'
 CSS_CLASS = 'class-typical coarse sun sensor performance (photodiodes with cosine response); no single product'
+SIMERA_MS100 = 'https://simera-sense.com/products/multiscape100/'
 
 
 DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
@@ -129,6 +130,26 @@ DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
         summary='Magnetorquer rod.',
         specs={
             'm_max_Am2': Spec(0.2, 'A·m²', NSS_ROD, 'magnetic moment; linearity <±5%'),
+        }),
+    Datasheet(
+        product='Simera Sense MultiScape100', kind='imager',
+        summary=('Multispectral push-broom imager for 6U CubeSats: one CMOS line sensor behind a 95 mm '
+                 'telescope, 1 panchromatic + 7 VNIR bands, digital TDI.  4.75 m GSD and 19.4 km swath '
+                 'at 500 km.'),
+        specs={
+            'focal_length_mm': Spec(580.0, 'mm', SIMERA_MS100, 'effective focal length'),
+            'aperture_mm': Spec(95.0, 'mm', SIMERA_MS100, 'entrance aperture'),
+            'pixel_um': Spec(5.5, 'µm', SIMERA_MS100, 'pixel size'),
+            'pixels_across': Spec(4096, 'pixels', SIMERA_MS100, 'across-track resolution'),
+            'fov_deg': Spec(2.22, '°', SIMERA_MS100, 'full field of view, across track'),
+            'gsd_500km_m': Spec(4.75, 'm', SIMERA_MS100, 'ground sample distance at 500 km, nadir'),
+            'swath_500km_km': Spec(19.4, 'km', SIMERA_MS100, 'swath at 500 km'),
+            'tdi_max': Spec(32, 'stages', SIMERA_MS100, 'digital TDI, 1–32 stages set per band'),
+            'bands': Spec(8, 'bands', SIMERA_MS100, '1 panchromatic + 7 VNIR, 450–900 nm'),
+            'bit_depth': Spec(12, 'bit', SIMERA_MS100, 'pixel depth'),
+            'power_imaging_W': Spec(7.0, 'W', SIMERA_MS100, 'imaging mode, 1,400 mA at 5 V'),
+            'power_idle_W': Spec(3.25, 'W', SIMERA_MS100, 'idle mode, 650 mA at 5 V'),
+            'mass_kg': Spec(1.26, 'kg', SIMERA_MS100, '±5%'),
         }),
 ]}
 

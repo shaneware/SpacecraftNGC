@@ -41,6 +41,10 @@ FIDELITIES: dict[str, Fidelity] = {f.name: f for f in (
     Fidelity('High', control_dt_s=0.1, rtol=1e-8, atol=1e-10),
 )}
 
+# Flight-software rate choices offered in the GUI (Hz); 'Fidelity default' uses control_dt_s.
+FSW_RATES_HZ = (0.5, 1.0, 2.0, 5.0, 10.0)
+FSW_RATE_DEFAULT = 'Fidelity default'
+
 FIDELITY_NOTES = {
     'Quick': 'ConOps planning: 2 s steps, white sensor noise only, no drag, dipole field.',
     'Standard': 'Realistic default: 1 Hz flight software, full sensor errors, drag, full IGRF.',

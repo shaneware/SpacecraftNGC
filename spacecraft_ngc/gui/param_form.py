@@ -5,6 +5,7 @@ so a new gain, error term or dispersion parameter needs no GUI code.
 
   bool field          → checkbox
   field with choices  → drop-down
+  tuple field         → text entry "x, y, z"
   anything else       → text entry (parsed back to the field's type)
 """
 
@@ -57,6 +58,8 @@ class ParamForm:
 
     @staticmethod
     def _text(f, v):
+        if _is(f, tuple):
+            return ', '.join(f'{float(x):g}' for x in v)
         return str(float(v)) if _is(f, float) else str(v)
 
     def load(self, obj):
@@ -73,6 +76,7 @@ class ParamForm:
         for name, (f, var) in self._vars.items():
             v = var.get()
             kwargs[name] = (bool(v) if _is(f, bool) else
+                            tuple(float(x) for x in v.replace(',', ' ').split()) if _is(f, tuple) else
                             int(float(v)) if _is(f, int) else
                             float(v) if _is(f, float) else v)
         return replace(self._obj, **kwargs) if self._obj is not None else self._cls(**kwargs)

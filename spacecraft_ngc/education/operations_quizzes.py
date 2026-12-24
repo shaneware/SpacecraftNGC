@@ -98,7 +98,7 @@ OPERATIONS_QUIZZES: dict[str, list[dict]] = {
             "difficulty": "intermediate",
         },
         {
-            "text": ("Targets are within 28° of nadir, yet a slew to one was 48°.  Why can the slew exceed the "
+            "text": ("In Phase 4, targets were within 28° of nadir, yet a slew to one was 48°.  Why can the slew exceed the "
                      "off-nadir angle?"),
             "options": [
                 "A) Orbit prediction error",
@@ -259,12 +259,12 @@ OPERATIONS_QUIZZES: dict[str, list[dict]] = {
             "difficulty": "beginner",
         },
         {
-            "text": ("The onboard off-nadir limit is 30°, but the planner accepts targets only within 28°.  "
+            "text": ("The onboard off-nadir limit is 12°, but the planner accepts targets only within 10°.  "
                      "Why?"),
             "options": [
                 "A) A planning margin: ground and spacecraft predict the orbit differently, and a plan legal "
                 "by 0.1° would sometimes be refused",
-                "B) The imager is only 28° wide",
+                "B) The imager is only 10° wide",
                 "C) The slew rate limit",
                 "D) It is a bug",
             ],

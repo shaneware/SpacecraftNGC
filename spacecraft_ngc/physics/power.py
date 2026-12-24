@@ -36,7 +36,7 @@ class PowerSystem:
     adcs_W: float = param(2.5, 'ADCS electronics and sensors (W)')
     wheel_W: float = param(0.5, 'Per reaction wheel (W)')
     rod_W: float = param(0.4, 'Per rod at full dipole (W)')
-    payload_W: float = param(8.0, 'Payload while powered (W)')
+    payload_W: float = param(7.0, 'Payload while powered (W)', hint='  ← MultiScape100 imaging mode')
     transmitter_W: float = param(6.0, 'Transmitter during contacts (W)')
 
     def start(self) -> 'Battery':

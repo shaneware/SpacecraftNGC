@@ -193,6 +193,7 @@ class SpacecraftNgcApp:
 
         self._vis_panel = VisualizationPanel(center_frame)
         self._vis_panel.pack(fill='both', expand=True)
+        self._vis_panel.on_upload_calibration = lambda cal: self._sim_ctrl.set_calibration(cal)
 
         # ---- Right: education ----
         right_frame = ttk.Frame(main_pane)
@@ -218,22 +219,28 @@ class SpacecraftNgcApp:
         frame = ttk.LabelFrame(parent, text="Simulation Controls", padding=6)
         frame.pack(fill='x', padx=2, pady=4)
 
-        # First analysis shares a row with Stop; the rest go on the next row
-        rows = [ttk.Frame(frame), ttk.Frame(frame)]
-        rows[0].pack(fill='x', pady=(0, 4))
-        rows[1].pack(fill='x')
+        # Run and Stop on the first row; the other analyses in a grid of equal columns, so a
+        # new analysis in the registry adds a cell instead of pushing buttons off the panel.
+        top, grid = ttk.Frame(frame), ttk.Frame(frame)
+        top.pack(fill='x', pady=(0, 4))
+        grid.pack(fill='x')
+        per_row = 3
+        for c in range(per_row):
+            grid.columnconfigure(c, weight=1, uniform='analysis')
 
         self._analysis_btns = []
         for i, cls in enumerate(ANALYSES):
-            btn = ttk.Button(rows[min(i, 1)], text=f"{cls.icon}  {cls.name}",
-                             command=lambda c=cls: self._start(c), width=18 if i == 0 else 16)
-            btn.pack(side='left', padx=2)
-            self._analysis_btns.append(btn)
+            text = f"{cls.icon}  {cls.name}"
             if i == 0:
-                self._stop_btn = ttk.Button(rows[0], text="■  Stop",
-                                             command=self._stop_simulation,
-                                             state='disabled', width=8)
+                btn = ttk.Button(top, text=text, command=lambda c=cls: self._start(c), width=18)
+                btn.pack(side='left', padx=2)
+                self._stop_btn = ttk.Button(top, text="■  Stop", command=self._stop_simulation,
+                                            state='disabled', width=8)
                 self._stop_btn.pack(side='left', padx=2)
+            else:
+                btn = ttk.Button(grid, text=text, command=lambda c=cls: self._start(c))
+                btn.grid(row=(i - 1) // per_row, column=(i - 1) % per_row, sticky='ew', padx=2, pady=1)
+            self._analysis_btns.append(btn)
 
         # Progress bar
         self._progress_var = tk.DoubleVar(value=0)

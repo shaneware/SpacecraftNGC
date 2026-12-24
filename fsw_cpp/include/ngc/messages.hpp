@@ -71,6 +71,7 @@ enum class ControlLawKind : std::uint8_t {
     PD_WHEELS = 4,  // PD pointing, reaction wheels, magnetic momentum dumping
     CAL_MANEUVER = 5,  // calibration maneuver, reaction wheels
     SUN_SAFE = 6,  // sun-safe spin, magnetorquers only
+    WHEEL_POINTING = 7,  // gain-matrix pointing, reaction wheels (PID or LQR gains designed on the ground: wp_*)
 };
 
 // Spacecraft-level mode: which ADCS modes are allowed and whether the payload may be powered
@@ -181,6 +182,7 @@ enum class InitStatus : std::uint8_t {
     TOO_MANY_RODS = 5,  // more rods than MAX_RODS
     BAD_LIMIT = 6,  // a limit, gain or threshold not positive where it must be
     BAD_MODE = 7,  // the initial ADCS mode is not allowed in the initial system mode
+    BAD_CALIBRATION = 8,  // a sensor correction is not finite, or would make a sensor singular
 };
 
 namespace wire {
@@ -195,7 +197,7 @@ inline void get(const std::uint8_t*& p, bool& v) { v = *p++ != 0; }
 // The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 struct FswParams {
     static constexpr std::uint16_t kMsgId = 5;
-    static constexpr std::size_t kWireSize = 4220;
+    static constexpr std::size_t kWireSize = 4646;
     double dt{};  // Control period: time between steps [s]
     double epoch_jd{};  // Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
     std::array<double, 9> inertia{};  // Spacecraft inertia, body axes, row by row [kg·m²]
@@ -216,6 +218,9 @@ struct FswParams {
     std::array<double, 9> mekf_R_star{};  // MEKF: star-tracker attitude noise covariance, body axes, row by row [rad²]
     double mekf_sun_sigma{};  // MEKF: sun-sensor direction error, 1σ [rad]
     double mekf_mag_sigma{};  // MEKF: magnetometer direction error per axis, 1σ [rad]
+    std::array<double, 9> cal_mag_dT{};  // Magnetometer correction T − I, row by row: B = T (B_meas − cal_mag_b).  All zero: no correction
+    std::array<double, 3> cal_mag_b{};  // Magnetometer hard-iron bias, removed before T [T]
+    std::array<double, 9> cal_gyro_dC{};  // Gyro correction C − I, row by row: ω = C ω_meas (C = K⁻¹, scale factor and axes).  All zero: no correction
     FieldModelKind field_model{};  // Onboard reference field model
     std::uint8_t igrf_nmax{};  // Degree of the onboard IGRF (at most IGRF_NMAX)
     std::array<double, IGRF_COEFFS> igrf_g{};  // Schmidt semi-normalized g(n, m) at the epoch [nT]
@@ -257,12 +262,20 @@ struct FswParams {
     double ss_kp{};  // Modes: SUN_SAFE precession gain [N·m]
     double ss_spin{};  // Modes: SUN_SAFE spin rate about the array normal [rad/s]
     double ss_m_max{};  // Modes: SUN_SAFE dipole limit [A·m²]
-    double pt_kp{};  // Modes: wheel pointing proportional gain [N·m]
-    double pt_kd{};  // Modes: wheel pointing derivative gain [N·m·s]
-    double pt_dump{};  // Modes: momentum-dump gain [1/s]
-    double pt_m_max{};  // Modes: momentum-dump dipole limit [A·m²]
-    double pt_rate{};  // Modes: proportional-term rate cap (as PD wheels) [rad/s]
+    std::array<double, 9> wp_Kp{};  // Wheel pointing (WHEEL_POINTING law and the mode manager's pointing modes): proportional gain matrix, row by row [N·m/rad]
+    std::array<double, 9> wp_Ki{};  // Wheel pointing: integral gain matrix, row by row [N·m/(rad·s)]
+    std::array<double, 9> wp_Kd{};  // Wheel pointing: derivative (rate) gain matrix, row by row [N·m·s/rad]
+    double wp_p_limit{};  // Wheel pointing: cap on the proportional torque, which limits the commanded slew rate [N·m]
+    double wp_i_zone{};  // Wheel pointing: errors at or above this are not summed (anti-windup) [rad]
+    double wp_i_max{};  // Wheel pointing: cap on the integral torque [N·m]
+    double wp_tau_sat{};  // Wheel pointing: a command above this saturates the wheels; the sum pauses (anti-windup) [N·m]
+    double wp_dump{};  // Wheel pointing: momentum-dump gain [1/s]
+    double wp_m_max{};  // Wheel pointing: momentum-dump dipole limit [A·m²]
+    bool wp_ff_gravity{};  // Wheel pointing: cancel the predicted gravity-gradient torque
+    bool wp_ff_dipole{};  // Wheel pointing: cancel the torque on the estimated residual dipole
+    std::array<double, 3> wp_dipole_est{};  // Wheel pointing: residual dipole measured in ground test, body axes [A·m²]
     double cal_kd{};  // Modes: calibration-maneuver rate-tracking gain [N·m·s]
+    double cal_kp{};  // Modes: calibration-maneuver attitude-tracking gain [N·m/rad]
     double cal_rate{};  // Modes: calibration-maneuver rate amplitude [rad/s]
     double cal_period{};  // Modes: calibration-maneuver base period [s]
     double slew_rate{};  // Guidance: slew rate limit [rad/s]
@@ -301,6 +314,9 @@ inline void pack(const FswParams& m, std::uint8_t* out) {
     for (const auto& x : m.mekf_R_star) wire::put(out, x);
     wire::put(out, m.mekf_sun_sigma);
     wire::put(out, m.mekf_mag_sigma);
+    for (const auto& x : m.cal_mag_dT) wire::put(out, x);
+    for (const auto& x : m.cal_mag_b) wire::put(out, x);
+    for (const auto& x : m.cal_gyro_dC) wire::put(out, x);
     wire::put(out, static_cast<std::uint8_t>(m.field_model));
     wire::put(out, m.igrf_nmax);
     for (const auto& x : m.igrf_g) wire::put(out, x);
@@ -342,12 +358,20 @@ inline void pack(const FswParams& m, std::uint8_t* out) {
     wire::put(out, m.ss_kp);
     wire::put(out, m.ss_spin);
     wire::put(out, m.ss_m_max);
-    wire::put(out, m.pt_kp);
-    wire::put(out, m.pt_kd);
-    wire::put(out, m.pt_dump);
-    wire::put(out, m.pt_m_max);
-    wire::put(out, m.pt_rate);
+    for (const auto& x : m.wp_Kp) wire::put(out, x);
+    for (const auto& x : m.wp_Ki) wire::put(out, x);
+    for (const auto& x : m.wp_Kd) wire::put(out, x);
+    wire::put(out, m.wp_p_limit);
+    wire::put(out, m.wp_i_zone);
+    wire::put(out, m.wp_i_max);
+    wire::put(out, m.wp_tau_sat);
+    wire::put(out, m.wp_dump);
+    wire::put(out, m.wp_m_max);
+    wire::put(out, m.wp_ff_gravity);
+    wire::put(out, m.wp_ff_dipole);
+    for (const auto& x : m.wp_dipole_est) wire::put(out, x);
     wire::put(out, m.cal_kd);
+    wire::put(out, m.cal_kp);
     wire::put(out, m.cal_rate);
     wire::put(out, m.cal_period);
     wire::put(out, m.slew_rate);
@@ -387,6 +411,9 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
     for (auto& x : m.mekf_R_star) wire::get(in, x);
     wire::get(in, m.mekf_sun_sigma);
     wire::get(in, m.mekf_mag_sigma);
+    for (auto& x : m.cal_mag_dT) wire::get(in, x);
+    for (auto& x : m.cal_mag_b) wire::get(in, x);
+    for (auto& x : m.cal_gyro_dC) wire::get(in, x);
     { std::uint8_t e; wire::get(in, e); m.field_model = static_cast<FieldModelKind>(e); }
     wire::get(in, m.igrf_nmax);
     for (auto& x : m.igrf_g) wire::get(in, x);
@@ -428,12 +455,20 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
     wire::get(in, m.ss_kp);
     wire::get(in, m.ss_spin);
     wire::get(in, m.ss_m_max);
-    wire::get(in, m.pt_kp);
-    wire::get(in, m.pt_kd);
-    wire::get(in, m.pt_dump);
-    wire::get(in, m.pt_m_max);
-    wire::get(in, m.pt_rate);
+    for (auto& x : m.wp_Kp) wire::get(in, x);
+    for (auto& x : m.wp_Ki) wire::get(in, x);
+    for (auto& x : m.wp_Kd) wire::get(in, x);
+    wire::get(in, m.wp_p_limit);
+    wire::get(in, m.wp_i_zone);
+    wire::get(in, m.wp_i_max);
+    wire::get(in, m.wp_tau_sat);
+    wire::get(in, m.wp_dump);
+    wire::get(in, m.wp_m_max);
+    wire::get(in, m.wp_ff_gravity);
+    wire::get(in, m.wp_ff_dipole);
+    for (auto& x : m.wp_dipole_est) wire::get(in, x);
     wire::get(in, m.cal_kd);
+    wire::get(in, m.cal_kp);
     wire::get(in, m.cal_rate);
     wire::get(in, m.cal_period);
     wire::get(in, m.slew_rate);
@@ -631,7 +666,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) 
 // What the flight software believes, and where each belief came from.
 struct Telemetry {
     static constexpr std::uint16_t kMsgId = 4;
-    static constexpr std::size_t kWireSize = 394;
+    static constexpr std::size_t kWireSize = 442;
     std::array<double, 4> q_est{};  // Estimated attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_est{};  // Estimated body rate [rad/s]
     std::array<double, 3> B_est{};  // Field the controller used, body axes [T]
@@ -648,6 +683,8 @@ struct Telemetry {
     std::array<double, 4> q_ref{};  // Guidance reference attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_ref{};  // Guidance reference rate, reference axes (body axes once the reference is tracked) [rad/s]
     double pointing_error{};  // Angle between the estimated attitude and the reference [rad]
+    std::array<double, 3> tau_int{};  // Wheel pointing: integral torque this step, body axes (zero for other laws) [N·m]
+    std::array<double, 3> tau_ff{};  // Wheel pointing: disturbance feedforward torque this step, body axes [N·m]
     double star_sun_margin{};  // Predicted Sun angle from the star-tracker boresight minus its keep-out [rad]
     double star_earth_margin{};  // Predicted Earth-limb angle from the star-tracker boresight minus its keep-out [rad]
     bool payload_on{};  // Payload powered
@@ -677,6 +714,8 @@ inline void pack(const Telemetry& m, std::uint8_t* out) {
     for (const auto& x : m.q_ref) wire::put(out, x);
     for (const auto& x : m.omega_ref) wire::put(out, x);
     wire::put(out, m.pointing_error);
+    for (const auto& x : m.tau_int) wire::put(out, x);
+    for (const auto& x : m.tau_ff) wire::put(out, x);
     wire::put(out, m.star_sun_margin);
     wire::put(out, m.star_earth_margin);
     wire::put(out, m.payload_on);
@@ -707,6 +746,8 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
     for (auto& x : m.q_ref) wire::get(in, x);
     for (auto& x : m.omega_ref) wire::get(in, x);
     wire::get(in, m.pointing_error);
+    for (auto& x : m.tau_int) wire::get(in, x);
+    for (auto& x : m.tau_ff) wire::get(in, x);
     wire::get(in, m.star_sun_margin);
     wire::get(in, m.star_earth_margin);
     wire::get(in, m.payload_on);

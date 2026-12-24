@@ -45,7 +45,7 @@ public:
 private:
     Knowledge estimate(const SensorFrame& frame);
     void step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
-                     ActuatorCommand& actuators);
+                     ActuatorCommand& actuators, Telemetry& telemetry);
 
     FswParams params_{};
     OnboardField field_;

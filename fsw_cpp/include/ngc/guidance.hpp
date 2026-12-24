@@ -53,7 +53,10 @@ void predict(Vec3& r, Vec3& v, double dt);
 
 Quat sun_point(const GuidanceLayout& L, const Vec3& r, const Vec3& sun);
 Quat nadir(const GuidanceLayout& L, const Vec3& r, const Vec3& sun);
-Quat ground_target(const GuidanceLayout& L, const Vec3& r, const Vec3& v, const Vec3& site, double sign);
+// Push-broom strip: roll (rad) from nadir across the track that puts the strip over a site,
+// and the attitude flying that strip with the track axis along ±the ground track.
+double strip_roll(const Vec3& r, const Vec3& v, const Vec3& site);
+Quat strip(const GuidanceLayout& L, const Vec3& r, const Vec3& v, double roll, double sign);
 
 // Angles minus keep-outs (rad); negative means violated.  Without a star tracker its two
 // margins stay at π: never violated.
@@ -64,6 +67,9 @@ struct Margins {
 Margins keep_out_margins(const GuidanceLayout& L, const Quat& q, const Vec3& r, const Vec3& sun);
 
 // Body rate (q0's axes) that turns q0 into q1 in dt: 2·vec(q0⁻¹ ⊗ q1)/dt.
+// Fastest end-of-step rate from which braking still stops within theta (rad), in steps of dt.
+double brake_speed(double theta, double w_along, double accel, double dt);
+
 Vec3 rate_between(const Quat& q0, const Quat& q1, double dt);
 
 struct Reference {

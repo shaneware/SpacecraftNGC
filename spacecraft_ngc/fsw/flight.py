@@ -44,7 +44,9 @@ rate cannot hide there for long.  The estimate is low-pass filtered (20 s).
 
 import numpy as np
 
-from ..control.laws import BdotDetumble, CalibrationManeuver, ControlInputs, PDWheels, sun_safe_step
+from . import calibration
+from ..control.laws import BdotDetumble, CalibrationManeuver, ControlInputs, sun_safe_step
+from ..control.pointing import PointingController
 from ..estimation import PerfectKnowledge
 from ..physics.geomagnetic import field_model
 from ..utils.frames import sun_vector_eci
@@ -56,6 +58,7 @@ from .messages import (EVENTS, UNITS, ActuatorCommand, AdcsMode as M, CommandSta
                        GroundCommand, KnowledgeSource as Src, Monitor, Opcode, Reason as R, SensorFrame,
                        SystemMode as S, Telemetry, Unit)
 from .modes import ALLOWED, ENTRY, POINTING_MODES, WHEEL_MODES
+from .uplink import gains_from_params
 
 RATE_FILTER_S = 20.0             # magnetometer rate estimate: low-pass time constant
 STAR_CLEAR_MARGIN = np.radians(5.0)   # predicted clear: at least this far outside both keep-outs
@@ -99,7 +102,7 @@ class ModeFsw:
         self.low_rate_time = 0.0
         self.no_attitude_time = 0.0
         self.power_hold = False
-        self.site = np.zeros(3)                    # TARGET: latitude, longitude (rad), altitude (m)
+        self.roll = 0.0                            # TARGET: the strip's roll from nadir (rad)
         self.t_start = self.t_end = 0.0
         self.track_sign = 1.0
         self.cal_end = 0.0
@@ -117,10 +120,9 @@ class ModeFsw:
         cfg, p = self.cfg, self.p
         self.law_detumble = BdotDetumble(gain=p.bdot_gain, m_max=p.bdot_m_max).start(cfg)
         self.law_sun_safe = sun_safe_step(np.asarray(p.array_axis, float), p.ss_gain, p.ss_kp, p.ss_spin, p.ss_m_max)
-        self.law_pointing = PDWheels(kp=p.pt_kp, kd=p.pt_kd, k_dump=p.pt_dump, m_max=p.pt_m_max,
-                                     max_slew_deg_s=np.degrees(p.pt_rate)).start(cfg)
+        self.law_pointing = PointingController(gains_from_params(p), self.I)     # gains as uplinked
         self.law_calibration = CalibrationManeuver(rate_deg_s=np.degrees(p.cal_rate), period_s=p.cal_period,
-                                                   kd=p.cal_kd).start(cfg)
+                                                   kd=p.cal_kd, kp=p.cal_kp).start(cfg)
 
     # ---------------------------------------------------------------- events
     def _event(self, kind: E, arg: int = 0, detail: int = 0):
@@ -133,14 +135,24 @@ class ModeFsw:
     def _set_adcs(self, mode: M, reason: R, know):
         if mode == self.adcs:
             return
+        keep = self.adcs in POINTING_MODES and mode in POINTING_MODES
         self.adcs = mode
         self._event(E.ADCS_MODE, mode, reason)
-        self._enter(know)
+        self._enter(know, keep_pointing=keep)
 
-    def _enter(self, know):
+    def _enter(self, know, keep_pointing: bool = False):
+        """
+        Mode entry: fresh laws, and a reference that starts where the spacecraft is.
+        Between two pointing modes the pointing controller is kept (bumpless transfer):
+        its integral holds the torque that balances the disturbances, which a slew does
+        not change, and relearning it from zero costs a minute of pointing error.
+        """
         self.low_rate_time = 0.0
         self.no_attitude_time = 0.0
+        pointing = self.law_pointing
         self._start_laws()
+        if keep_pointing:
+            self.law_pointing = pointing
         self.slew.reset(know.q, know.omega)
 
     def _set_system(self, mode: S, reason: R):
@@ -170,8 +182,7 @@ class ModeFsw:
         if mode == M.NADIR:
             return g.nadir(self.L, r, sun)
         if mode == M.TARGET:
-            site = g.site_eci(self.site[0], self.site[1], self.site[2], t, self.p.epoch_jd)
-            return g.ground_target(self.L, r, v, site, self.track_sign)
+            return g.strip(self.L, r, v, self.roll, self.track_sign)
         return self.q_inertial
 
     def _target_and_rate(self, mode: M, t: float, r, v):
@@ -221,13 +232,14 @@ class ModeFsw:
             t_mid = t_start + 0.5 * dur
             r_mid, v_mid = g.predict(f.gnss_r, f.gnss_v, t_mid - t)
             site = g.site_eci(lat, lon, alt, t_mid, p.epoch_jd)
-            if g.angle_between(-r_mid, site - r_mid) > p.max_off_nadir:
+            roll = g.strip_roll(r_mid, v_mid, site)
+            if abs(roll) > p.max_off_nadir:                  # the imaging off-nadir angle sets the GSD
                 return C.SKIPPED_OUT_OF_REACH
             sun = sun_vector_eci(t_mid, p.epoch_jd)
-            q, best_sign = g.sunward_ground_target(self.L, r_mid, v_mid, site, sun)
+            q, best_sign = g.sunward_strip(self.L, r_mid, v_mid, roll, sun)
             if min(g.keep_out_margins(self.L, q, r_mid, sun)) < 0.0:
                 return C.SKIPPED_KEEP_OUT
-            self.site = np.array([lat, lon, alt])
+            self.roll = roll
             self.t_start, self.t_end, self.track_sign = t_start, t_start + dur, best_sign
             self.power_hold = False
             self._set_adcs(M.TARGET, R.IMAGING_START, know)
@@ -265,8 +277,10 @@ class ModeFsw:
         p, dt, t = self.p, self.dt, frame.t
         self.events = []
 
-        # 1. mask isolated units
+        # 1. correct the sensors with the uploaded calibration, and mask isolated units.
+        # FDIR reads the raw frame: it judges the hardware, not the corrections.
         f = SensorFrame.unpack(frame.pack())
+        calibration.apply(f, p)
         for unit, slot in _MASKS:
             if self.failed[unit]:
                 setattr(f, f'{slot}_valid', False)
@@ -366,6 +380,7 @@ class ModeFsw:
         n = self.n_wheels
         h_body = self.wheel_axes @ h if n else np.zeros(3)
         q_ref, w_ref, w_dot = know.q, np.zeros(3), np.zeros(3)
+        tau_int = tau_ff = np.zeros(3)
         cmd = ActuatorCommand()
         inputs = ControlInputs(know.q, know.omega, B, h_body, dt, know.q, sun_body=sun_body)
         if self.adcs == M.DETUMBLE:
@@ -383,7 +398,9 @@ class ModeFsw:
             q_ref, w_ref, w_dot = self.slew.step(q_tgt, w_tgt, dt)
             self.pointing_error = _angle_q(q_ref, know.q)
             if attitude_known:
-                cmd = self.law_pointing(ControlInputs(know.q, know.omega, B, h_body, dt, q_ref, w_ref, w_dot, sun_body))
+                cmd = self.law_pointing(ControlInputs(know.q, know.omega, B, h_body, dt, q_ref, w_ref, w_dot, sun_body,
+                                                      np.asarray(f.gnss_r, float)))
+                tau_int, tau_ff = self.law_pointing.tau_int, self.law_pointing.tau_ff
 
         # allocation
         healthy = (~self.failed[Unit.WHEEL_1:Unit.WHEEL_1 + n]).astype(float)
@@ -408,6 +425,7 @@ class ModeFsw:
             tlm.has_cov, tlm.cov = True, know.P[np.triu_indices(6)]
         tlm.system_mode, tlm.adcs_mode = self.system, self.adcs
         tlm.q_ref, tlm.omega_ref, tlm.pointing_error = q_ref, w_ref, self.pointing_error
+        tlm.tau_int, tlm.tau_ff = tau_int, tau_ff
         tlm.star_sun_margin, tlm.star_earth_margin = star_sun, star_earth
         tlm.payload_on = self.payload_on
         tlm.unit_failed = self.failed.copy()

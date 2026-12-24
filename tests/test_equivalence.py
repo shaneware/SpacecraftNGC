@@ -22,6 +22,10 @@ History of the golden file:
     quat_angle changed from 2·acos|w| to 2·atan2(|v|, |w|).  Before recapture, every
     state, command and pointing-error array matched to 1e-9; only knowledge_error_deg
     differed, by at most 4.2e-9°: the rounding that acos had added near zero angle.
+  • Monte Carlo keys recaptured in Phase 5, when campaigns moved to process workers with
+    SeedSequence child seeds (a campaign now repeats from its seed, no patched generator)
+    and each run draws its own hardware unit.  Every single-run array matched before the
+    recapture: the hardware stream, calibration and telemetry changes leave them alone.
 """
 
 import sys
@@ -39,7 +43,6 @@ from spacecraft_ngc.physics.attitude import SpacecraftProperties
 from spacecraft_ngc.physics.magnetorquer import MagnetorquerAssembly, TorqueRod, default_rods
 from spacecraft_ngc.physics.orbit import OrbitalElements
 from spacecraft_ngc.simulation import SimConfig, run_simulation
-from spacecraft_ngc.analysis import monte_carlo as mc_module
 from spacecraft_ngc.analysis.monte_carlo import MonteCarlo, run_campaign
 from spacecraft_ngc.control.laws import FreeTumble, BdotDetumble, PDPointing, PDWheels
 from spacecraft_ngc.estimation import RateFromGyro
@@ -119,14 +122,9 @@ def run_case(name):
 
 
 def run_mc():
-    """Serial, seeded MC: same draws in the same order on every run."""
-    real = np.random.default_rng
-    mc_module.np.random.default_rng = lambda seed=None: real(1234 if seed is None else seed)
-    try:
-        cfg = _cfg(BdotDetumble(), duration_s=300.0)
-        mc = run_campaign(cfg, MonteCarlo(n_runs=3, max_workers=1))
-    finally:
-        mc_module.np.random.default_rng = real
+    """Serial, seeded MC: the campaign seed fixes every draw."""
+    cfg = _cfg(BdotDetumble(), duration_s=300.0)
+    mc = run_campaign(cfg, MonteCarlo(n_runs=3, max_workers=1, seed=1234))
     out = {}
     s = mc.summary()
     for k in ('convergence_rate_pct', 'rms_omega_mean', 'max_angle_mean_deg', 'mean_power_mean'):
@@ -135,7 +133,7 @@ def run_mc():
         for part, arr in zip(('t', 'lo', 'med', 'hi'), mc.percentile_band(key)):
             out[f'mc.band.{key}.{part}'] = arr
     for i, r in enumerate(mc.runs):
-        out[f'mc.run{i}.omega_hist'] = r.omega_hist
+        out[f'mc.run{i}.omega'] = r.omega
     return out
 
 

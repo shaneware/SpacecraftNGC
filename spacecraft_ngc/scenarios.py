@@ -47,6 +47,7 @@ class Scenario:
     estimator: str = 'gyro'                 # an Estimator key
     estimator_params: dict = field(default_factory=dict)
     fidelity: str = 'Standard'              # a FIDELITIES name
+    fsw_rate_hz: float = None               # flight-software rate; None = the fidelity's step
     euler0_deg: list = field(default_factory=lambda: [0.0, 0.0, 0.0])        # roll, pitch, yaw
     omega0_rad_s: list = field(default_factory=lambda: [0.05, 0.03, -0.02])
     target_euler_deg: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -62,6 +63,7 @@ class Scenario:
     layout: str = None                            # a LAYOUTS name; None keeps the current hardware
     faults: dict = field(default_factory=dict)    # fault key -> {field: value}, e.g. {'gyro_failure': {'start_s': 600}}
     mission: list = None                          # [first, last] mission phases; None = one control law
+    hardware_seed: int = None                     # one flight unit (fixed sensor errors repeat); None = new each run
 
     def __post_init__(self):
         if self.control not in _LAWS:
@@ -133,7 +135,7 @@ class Scenario:
             epoch_jd=self.epoch_jd,
             disturbances=DISTURBANCE_KEYS if self.disturbances is None else tuple(self.disturbances),
             control=self.control_law(), estimator=self.state_estimator(),
-            fidelity=FIDELITIES[self.fidelity],
+            fidelity=FIDELITIES[self.fidelity], fsw_rate_hz=self.fsw_rate_hz,
             q0=euler_to_quat(*np.radians(self.euler0_deg)),
             omega0=np.asarray(self.omega0_rad_s, float),
             q_desired=euler_to_quat(*np.radians(self.target_euler_deg)),
@@ -143,6 +145,7 @@ class Scenario:
             orbital_elements=replace(base.orbital_elements, **self.orbit),
             duration_s=self.duration_s, dt_out=self.dt_out,
             faults=self.injected_faults(),
+            hardware_seed=self.hardware_seed,
         )
         if self.mission is not None:
             from .ops.phases import mission_config
@@ -240,6 +243,36 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         omega0_rad_s=[0.0, 0.0, 0.0], orbit={**REF_ORBIT, 'sma_km': 6728.137, 'inc_deg': round(sun_synchronous_inclination(6728.137), 3)},
         epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5480.0, dt_out=5.0),
     Scenario(
+        f'{_REF.name}: PID pointing hold (ADCS-002)',
+        'The ADCS-002 case: one orbit of inertial hold, perfect knowledge, every disturbance, on the '
+        'flight default law.  PID holds 0.03° where PD leaves its 0.1° floor (switch the law on the '
+        'Control tab to compare).  Then click Linear Analysis for the loop\'s margins, Bode, '
+        'Nichols and Nyquist plots, and change the flight-software rate (Orbit tab) to see them move.',
+        control='pid_wheels', estimator='perfect', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0),
+    Scenario(
+        f'{_REF.name}: LQR with disturbance feedforward',
+        'The same hold with gains from an LQR and the two predictable torques cancelled in advance: '
+        'gravity gradient from the orbit and inertia, and the residual dipole as measured on the '
+        'ground.  About 0.0004° (3σ): what is left is drag and solar pressure, which nothing here '
+        'predicts.  Watch Actuators: the integral torque shrinks because the '
+        'feedforward already supplies most of it.  Spoil the dipole estimate to see the integral '
+        'take the difference.',
+        control='lqr_wheels', control_params={'ff_gravity': True, 'ff_dipole': True,
+                                              'dipole_est_Am2': [0.03, -0.02, 0.04]},
+        estimator='perfect', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0),
+    Scenario(
+        f'{_REF.name}: imaging strip and pointing budget (MIS-001..003)',
+        'The flight hardware and the MEKF, ready for the Pointing Budget analysis: press '
+        '⊕ Pointing Budget to fly one 120 s strip 8° across the track with the MultiScape100 imager.  '
+        'The Pointing Budget page shows where the line of sight fell, the geolocation budget '
+        '(simulated terms in green, allocations in grey) and RPE against window length.  Try 12° '
+        '(the limit for 5 m GSD) on the Pointing Budget tab, or the LQR law, and compare the budget.',
+        control='pid_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
+        layout='RefSat-6 flight layout', orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus,
+        duration_s=600.0, dt_out=1.0),
+    Scenario(
         f'{_REF.name}: attitude knowledge with an MEKF (ADCS-003)',
         'The ADCS-003 case: one orbit of inertial hold with the MEKF on every sensor.  The '
         'Sensors & Estimation page shades the error by which update the filter last used and '
@@ -253,9 +286,25 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         'factor and axis errors) and a calibration maneuver: the wheels swing the body rates '
         'about every axis, below the star tracker\'s rate limit.  Open the Calibration '
         'page: the ground tools fit the magnetometer and gyro from the logged telemetry alone, '
-        'and the plots grade the fit against truth (ADCS-011).',
+        'and the plots grade the fit against truth (ADCS-011, ADCS-012).  The sensors are flight '
+        'unit 7 (Sensors tab), so their fixed errors repeat in every run: press Upload on the '
+        'Calibration page, then fly the star-tracker outage scenario on the same unit.  The flight '
+        'software runs at 10 Hz so the gyro telemetry averages 20 samples per frame: at 1 Hz the gyro '
+        'fit is noise-limited at 0.1–0.3% (about 3 minutes to run).',
         control='cal_maneuver', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], sensors=UNCALIBRATED,
-        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=2.0),
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=2.0,
+        hardware_seed=7, fsw_rate_hz=10.0),
+    Scenario(
+        f'{_REF.name}: star-tracker outage on unit 7 (ADCS-016)',
+        'One orbit of pointing with the star tracker off: the MEKF has only the sun sensor, the '
+        'magnetometer and the gyro, on flight unit 7 with its sensors as delivered.  Fly it twice: '
+        'once with no calibration (about 13° knowledge error, 3σ), and once after uploading the '
+        'calibration pass\'s fit from the Calibration page (under 1°).  Change the hardware unit to '
+        '8 with the calibration still uploaded to see another unit\'s corrections make it worse.',
+        control='pid_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], sensors=dict(UNCALIBRATED, **{
+            'Star tracker': {'enabled': False}}),
+        estimator='mekf', estimator_params={'use_star_tracker': False},
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0, hardware_seed=7),
     Scenario(
         'Larger bus: ESPA-class microsat with CubeSat actuators',
         'A 150 kg bus has ~100× the inertia of the 6U but the same 0.2 A·m² rods: B-dot still '

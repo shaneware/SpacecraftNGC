@@ -28,7 +28,7 @@ Every C++ file explains its math, physics and control theory, and the C++ traps 
 | Mode manager | System and ADCS modes as constexpr tables; guidance (two-vector targets, rate- and acceleration-limited slews, keep-out checks); a 16-slot time-tagged command queue; FDIR monitors, isolation and responses; allocation to each rod and wheel |
 | Onboard models | IGRF geomagnetic field up to degree 13, or a fixed dipole; Sun direction; Greenwich sidereal time |
 | Attitude math | Quaternions, TRIAD, QUEST, attitude covariance from vector measurements |
-| Configuration | One parameter table (`FswParams`, 4,220 bytes), sent once at start, as a ground station would uplink it |
+| Configuration | One parameter table (`FswParams`, 4,646 bytes), sent once at start, as a ground station would uplink it |
 
 **Flight rules it follows**
 
@@ -70,7 +70,7 @@ The pipe costs almost all of the 0.42 ms, and a whole simulation step takes far 
 
 - The C++ is compiled for Linux, so it runs natively on Linux and the Raspberry Pi, and inside WSL on Windows. Python starts it as a separate program (`wsl.exe -e .../ngc_fsw`) and talks to it over standard input and output.
 - **Framing:** each message is preceded by its id as a little-endian 16-bit integer. Every message has a fixed size, so the id also gives the length.
-- **Per step:** 437 bytes go in (SensorFrame 2 + 355, GroundCommand 2 + 78) and 543 come out (ActuatorCommand 2 + 145, Telemetry 2 + 394).
+- **Per step:** 437 bytes go in (SensorFrame 2 + 355, GroundCommand 2 + 78) and 591 come out (ActuatorCommand 2 + 145, Telemetry 2 + 442).
 - **The C++ reads only bytes.** It never sees the Python configuration. `spacecraft_ngc/fsw/uplink.py` turns a run's configuration into the `FswParams` table, as a ground system would. That covers filter noise from datasheets, IGRF coefficients for the epoch's date, and gains in SI units.
 - **Process exit codes:** 0 at the end of input, 2 for a malformed stream, 3 for a rejected parameter table. Messages for people go to stderr only.
 
@@ -113,7 +113,7 @@ Run these from the repository root with the virtual environment active.
 
 ```bash
 python -m spacecraft_ngc.fsw.cpp build     # compile only what changed; prints the process's Linux path
-python -m spacecraft_ngc.fsw.cpp test      # compile, then run the 44 GoogleTest tests
+python -m spacecraft_ngc.fsw.cpp test      # compile, then run the 49 GoogleTest tests
 python -m spacecraft_ngc.fsw.cpp bench     # time 2,000 steps through the pipe
 
 python -m spacecraft_ngc.fsw.back_to_back  # compare C++ with Python: 9 estimator/law pairings, about 2 minutes

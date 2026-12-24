@@ -7,5 +7,11 @@ The GUI adds a button for it, and a Sim Config tab when it has parameters.
 from .base import Analysis, AnalysisResult, Band
 from .single import SingleRun
 from .monte_carlo import MonteCarlo
+from .linear import LinearAnalysis
+from .pointing_budget import PointingBudgetAnalysis
+from .tipoff import TipOffMonteCarlo
+from .sizing import SizingAnalysis
+from .gain_design import GainDesignAnalysis
 
-ANALYSES: tuple[type[Analysis], ...] = (SingleRun, MonteCarlo)
+ANALYSES: tuple[type[Analysis], ...] = (SingleRun, MonteCarlo, TipOffMonteCarlo, LinearAnalysis,
+                                         PointingBudgetAnalysis, GainDesignAnalysis, SizingAnalysis)

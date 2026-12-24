@@ -32,6 +32,11 @@ class AnalysisResult:
     # 'angle_error' | 'omega' | 'power' → band drawn behind that plot
     bands:   dict[str, Band] = field(default_factory=dict)
     summary: str = ''        # appended to the status-bar info line
+    linear:  object = None   # analysis/linear.LinearReport, for the Frequency Response page
+    budget:  object = None   # analysis/pointing_budget.Budget, for the Pointing Budget page
+    nees:    object = None   # analysis/monte_carlo.EnsembleNees, drawn on Sensors & Estimation
+    sizing:  object = None   # analysis/sizing.Sizing, for the Design page
+    gains:   object = None   # analysis/gain_design.GainTrade, for the Design page
 
 
 @dataclass(frozen=True)

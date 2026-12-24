@@ -15,7 +15,7 @@ from ..catalog import DATASHEETS
 from ..control.laws import CONTROL_LAWS
 from ..estimation import ESTIMATORS
 from ..faults import FAULT_TYPES
-from ..fidelity import FIDELITIES, FIDELITY_NOTES
+from ..fidelity import FIDELITIES, FIDELITY_NOTES, FSW_RATE_DEFAULT, FSW_RATES_HZ
 from ..fsw.modes import ModeConfig
 from ..fsw.runtime import FSW_TARGETS
 from ..layouts import LAYOUTS
@@ -35,6 +35,7 @@ from .scroll_frame import ScrollFrame
 
 SUBTEXT = '#6c7086'
 YELLOW = '#f9e2af'
+GREEN = '#a6e3a1'
 
 ROLL_PITCH_YAW = ('Roll (°)', 'Pitch (°)', 'Yaw (°)')
 DESIRED_RPY = ('Desired Roll (°)', 'Desired Pitch (°)', 'Desired Yaw (°)')
@@ -175,6 +176,8 @@ class SimControlPanel(ttk.Frame):
         if scn.estimator in self._est_forms:
             self._est_forms[scn.estimator].load(scn.state_estimator())
         self.fidelity_var.set(scn.fidelity)
+        self.fsw_rate_var.set(FSW_RATE_DEFAULT if scn.fsw_rate_hz is None else f'{scn.fsw_rate_hz:g} Hz')
+        self.hardware_var.set('' if scn.hardware_seed is None else str(scn.hardware_seed))   # the calibration stays
         for name, v in zip(ROLL_PITCH_YAW, scn.euler0_deg):
             self._euler_vars[name].set(v)
         for name, v in zip(OMEGA_XYZ, scn.omega0_rad_s):
@@ -247,21 +250,38 @@ class SimControlPanel(ttk.Frame):
                      state='readonly', width=10).grid(row=15, column=1, sticky='ew', padx=4)
         self._fidelity_note = ttk.Label(f, text='', font=('Helvetica', 8), wraplength=260,
                                         justify='left', foreground=SUBTEXT)
-        self._fidelity_note.grid(row=16, column=0, columnspan=2, sticky='w')
+        self._fidelity_note.grid(row=17, column=0, columnspan=2, sticky='w')
+        ttk.Label(f, text="Flight-software rate").grid(row=16, column=0, sticky='w')
+        self.fsw_rate_var = tk.StringVar(value=FSW_RATE_DEFAULT)
+        ttk.Combobox(f, textvariable=self.fsw_rate_var, values=[FSW_RATE_DEFAULT] + [f'{r:g} Hz' for r in FSW_RATES_HZ],
+                     width=14).grid(row=16, column=1, sticky='ew', padx=4)
         self.fidelity_var.trace_add('write', lambda *_: self._fidelity_note.config(
             text=FIDELITY_NOTES.get(self.fidelity_var.get(), '')))
         self._fidelity_note.config(text=FIDELITY_NOTES['Standard'])
 
-        _separator(f, 17)
-        _heading(f, "Disturbance Torques", 18)
+        _separator(f, 18)
+        _heading(f, "Disturbance Torques", 19)
         self._disturbance_vars = {}
-        for i, d in enumerate(DISTURBANCES, start=19):
+        for i, d in enumerate(DISTURBANCES, start=20):
             self._disturbance_vars[d.key] = var = tk.BooleanVar(value=True)
             ttk.Checkbutton(f, text=d.label, variable=var).grid(row=i, column=0, columnspan=2, sticky='w')
         ttk.Label(f, text="Bus CG offset and residual dipole are on the Spacecraft tab.",
-                  font=('Helvetica', 7)).grid(row=19 + len(DISTURBANCES), column=0, columnspan=2, sticky='w')
+                  font=('Helvetica', 7)).grid(row=20 + len(DISTURBANCES), column=0, columnspan=2, sticky='w')
 
         f.columnconfigure(1, weight=1)
+
+    def _fsw_rate(self):
+        """The flight-software rate in Hz, or None for the fidelity's own step."""
+        text = self.fsw_rate_var.get().strip()
+        if text in ('', FSW_RATE_DEFAULT):
+            return None
+        try:
+            rate = float(text.removesuffix('Hz').strip())
+        except ValueError:
+            raise ValueError(f"flight-software rate '{text}' is not a number of Hz") from None
+        if not rate > 0:
+            raise ValueError('flight-software rate must be positive')
+        return rate
 
     def _update_period_display(self):
         try:
@@ -336,8 +356,9 @@ class SimControlPanel(ttk.Frame):
         ttk.Label(f, text="Place sensors on the Spacecraft tab.  ⚠ marks values not read "
                           "from the manufacturer's datasheet.", font=('Helvetica', 8),
                   wraplength=280, justify='left').grid(row=0, column=0, sticky='w', pady=(0, 4))
+        self._build_unit_box(f, row=1)
         self._sensor_forms = []
-        for i, s in enumerate(self.sensors, start=1):
+        for i, s in enumerate(self.sensors, start=2):
             box = ttk.LabelFrame(f, text=f"{s.name}  ({s.label})", padding=4)
             box.grid(row=i, column=0, sticky='ew', pady=3)
             ds = DATASHEETS.get(s.product)
@@ -355,6 +376,47 @@ class SimControlPanel(ttk.Frame):
             box.columnconfigure(1, weight=1)
             self._sensor_forms.append((enabled, form))
         f.columnconfigure(0, weight=1)
+
+    def _build_unit_box(self, f, row):
+        """The flight unit (hardware seed) and the calibration the ground has uploaded for it."""
+        if not hasattr(self, 'hardware_var'):
+            self.hardware_var = tk.StringVar(value='')
+            self._calibration = None
+        box = ttk.LabelFrame(f, text="Flight unit and calibration", padding=4)
+        box.grid(row=row, column=0, sticky='ew', pady=3)
+        ttk.Label(box, text="Hardware unit").grid(row=0, column=0, sticky='w')
+        ttk.Entry(box, textvariable=self.hardware_var, width=8).grid(row=0, column=1, sticky='w', padx=4)
+        ttk.Label(box, text="Blank: every run flies a new unit.  A number: one spacecraft, whose fixed "
+                            "sensor errors (misalignment, hard and soft iron, gyro scale factor and axes) "
+                            "repeat in every run, so a calibration of it stays valid.",
+                  font=('Helvetica', 7), wraplength=270, justify='left').grid(row=1, column=0, columnspan=2,
+                                                                              sticky='w')
+        self._cal_note = ttk.Label(box, text='', font=('Helvetica', 8), wraplength=200, justify='left')
+        self._cal_note.grid(row=2, column=0, sticky='w', pady=(3, 0))
+        ttk.Button(box, text='Clear calibration', command=lambda: self.set_calibration(None)).grid(
+            row=2, column=1, sticky='e', pady=(3, 0))
+        box.columnconfigure(1, weight=1)
+        self._show_calibration()
+
+    def _show_calibration(self):
+        cal = self._calibration
+        self._cal_note.config(text='No calibration uploaded: the flight software uses raw readings.'
+                              if cal is None else f'Uploaded: {cal.source}',
+                              foreground=SUBTEXT if cal is None else GREEN)
+
+    def set_calibration(self, cal):
+        """Upload (or with None, clear) the sensor calibration the next runs carry."""
+        self._calibration = cal
+        self._show_calibration()
+
+    def hardware_seed(self):
+        text = self.hardware_var.get().strip()
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            raise ValueError(f"Sensors tab: the hardware unit must be a whole number or blank, not '{text}'.")
 
     def current_sensors(self) -> tuple:
         """The sensor suite with the edits on this tab applied (also written back to the shared list)."""
@@ -529,6 +591,7 @@ class SimControlPanel(ttk.Frame):
             duration_s    = self.duration_var.get(),
             dt_out        = self.dt_var.get(),
             fidelity      = FIDELITIES[self.fidelity_var.get()],
+            fsw_rate_hz   = self._fsw_rate(),
             control       = control,
             estimator     = estimator,
             q_desired     = quat_from(self._des_vars, DESIRED_RPY),
@@ -538,6 +601,8 @@ class SimControlPanel(ttk.Frame):
             power         = self._power_form.value(),
             payload       = self.payload,
             faults        = tuple(x for x in (form.value() for form in self._fault_forms.values()) if x.enabled),
+            hardware_seed = self.hardware_seed(),
+            calibration   = self._calibration,
         )
         if not self.mission_var.get():
             return cfg

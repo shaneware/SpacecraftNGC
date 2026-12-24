@@ -33,6 +33,7 @@ from ..fsw.modes import ModeConfig
 from ..consistency import chi2_band, consistency
 from ..physics.disturbances import DISTURBANCES
 from ..utils.quaternions import quat_rotate, quat_to_dcm
+from . import design_page, frequency_page, pointing_page
 from ..utils.frames import eci_to_lvlh_dcm, sun_vector_eci, heliocentric_dcm
 
 BG    = '#1e1e2e'
@@ -80,10 +81,13 @@ class VisualizationPanel(ttk.Frame):
         super().__init__(parent, **kwargs)
         self._result: SimResult = None
         self._bands = {}
+        self._nees = None          # analysis/monte_carlo.EnsembleNees of the last campaign
         self._frame_var = tk.StringVar(value='ECI (J2000)')
         self._playback_idx = 0
         self._playing = False
         self._after_id = None
+        self.on_upload_calibration = None    # set by the app: receives a SensorCalibration
+        self._cal_fits = None                # (mag, gyro, hardware seed) of the shown fit
 
         self._build_ui()
 
@@ -121,16 +125,29 @@ class VisualizationPanel(ttk.Frame):
         self._plot_nb.pack(fill='both', expand=True)
         pages = {name: ttk.Frame(self._plot_nb) for name in
                  ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration',
-                  'Modes & Operations')}
+                  'Modes & Operations', 'Frequency Response', 'Pointing Budget', 'Design')}
         for name, page in pages.items():
             self._plot_nb.add(page, text=name)
         self._build_plots(pages['Attitude & Power'])
         self._sensor_fig, self._sensor_canvas = self._figure(pages['Sensors & Estimation'])
         self._act_fig, self._act_canvas = self._figure(pages['Actuators'])
         self._dist_fig, self._dist_canvas = self._figure(pages['Disturbances'])
+        bar = ttk.Frame(pages['Calibration'])
+        bar.pack(side='top', fill='x')
+        self._upload_btn = ttk.Button(bar, text='⇧ Upload calibration to flight software', state='disabled',
+                                      command=self._upload_calibration)
+        self._upload_btn.pack(side='left', padx=4, pady=2)
+        self._upload_note = ttk.Label(bar, text='', font=('Helvetica', 8))
+        self._upload_note.pack(side='left', padx=4)
         self._cal_fig, self._cal_canvas = self._figure(pages['Calibration'])
         self._cal_page, self._cal_stale = pages['Calibration'], False
         self._build_ops_page(pages['Modes & Operations'])
+        self._freq_fig, self._freq_canvas = self._figure(pages['Frequency Response'])
+        self._freq_page = pages['Frequency Response']
+        self._budget_fig, self._budget_canvas = self._figure(pages['Pointing Budget'])
+        self._budget_page = pages['Pointing Budget']
+        self._design_fig, self._design_canvas = self._figure(pages['Design'])
+        self._design_page = pages['Design']
         self._plot_nb.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
 
         # ---- Playback controls ----
@@ -385,6 +402,14 @@ class VisualizationPanel(ttk.Frame):
             ax.fill_between(tc, lo, hi, color=GREEN, alpha=0.15, label='95% band if consistent')
             ax.semilogy(tc, np.maximum(check.nees_attitude, 1e-3), color=PURPLE, linewidth=0.6, label='NEES')
             ax.axhline(3.0, color=TEXT, linewidth=0.8, linestyle='--', label='expected mean (3)')
+            e = self._nees
+            if e is not None:
+                # The mean of N runs' NEES: N·mean ~ χ²(3N), so its band is much narrower than one run's
+                te = e.t / 60.0
+                ax.fill_between(te, e.lo, e.hi, color=YELLOW, alpha=0.25,
+                                label=f'95% band for the mean of {e.n_runs} runs')
+                ax.plot(te, e.anees, color=YELLOW, linewidth=1.0,
+                        label=f'Monte Carlo mean NEES ({e.in_band * 100:.0f}% in band)')
             self._legend(ax, ncol=3, loc='upper right')
 
         ax = axes[-1]
@@ -546,6 +571,9 @@ class VisualizationPanel(ttk.Frame):
         # 3. battery, with the mode thresholds and ground contacts
         ax = axes[2]
         self._style(ax, 'Battery state of charge (shaded: ground contact)', 'SOC')
+        band = self._bands.get('soc')
+        if band is not None and len(band.t) == len(t):
+            ax.fill_between(band.t / 60.0, band.lo, band.hi, color=YELLOW, alpha=0.25, lw=0, label='runs 5-95%')
         ax.plot(t, result.soc_hist, color=YELLOW, linewidth=1.3)
         for level, label, c in ((m.soc_safe, 'safe', RED), (m.soc_charge, 'sun-point', ORANGE),
                                 (m.soc_resume, 'resume', GREEN)):
@@ -604,6 +632,9 @@ class VisualizationPanel(ttk.Frame):
         from ..ground.magnetometer import calibrate_magnetometer
         fig = self._cal_fig
         fig.clear()
+        self._cal_fits = None
+        self._upload_btn.config(state='disabled')
+        self._upload_note.config(text='')
         d = downlink(result)
         n = len(result.t)
         fit = np.arange(n) < 0.6 * n
@@ -680,6 +711,23 @@ class VisualizationPanel(ttk.Frame):
         axes[2].text(-0.12, 1.0, '\n'.join(lines + notes), va='top', ha='left', color=TEXT, fontsize=6.5,
                      linespacing=1.4, transform=axes[2].transAxes)
         self._cal_canvas.draw()
+        self._cal_fits = (mag, gyro, result.hardware_seed)
+        if result.hardware_seed is None:
+            self._upload_note.config(text='This run flew a new unit (Sensors tab: hardware unit blank): '
+                                          'its errors will not repeat, so there is nothing to upload.')
+        else:
+            self._upload_btn.config(state='normal')
+            self._upload_note.config(text=f'Fitted on hardware unit {result.hardware_seed}.')
+
+    def _upload_calibration(self):
+        """Hand the shown fit to the control panel: every later run's flight software applies it."""
+        from ..fsw.calibration import SensorCalibration
+        mag, gyro, unit = self._cal_fits
+        parts = ' and '.join(p for p, fit in (('magnetometer', mag), ('gyro', gyro)) if fit is not None)
+        cal = SensorCalibration.from_fits(mag, gyro, f'{parts} fit on hardware unit {unit}')
+        if self.on_upload_calibration is not None:
+            self.on_upload_calibration(cal)
+        self._upload_note.config(text=f'Uploaded: {cal.source}.  Later runs apply it (Sensors tab).')
 
     def _update_plots(self, result: SimResult, bands: dict):
         """Update all time-series plots from simulation result."""
@@ -704,6 +752,8 @@ class VisualizationPanel(ttk.Frame):
                      'omega':       (ax_om,  GREEN),
                      'power':       (ax_pwr, YELLOW)}
         for key, band in bands.items():
+            if key not in band_axes:          # drawn on another page (e.g. 'soc' on Mission)
+                continue
             ax, color = band_axes[key]
             ax.fill_between(band.t / 60.0, band.lo, band.hi, alpha=0.3,
                             color=color, label='5-95%')
@@ -758,6 +808,7 @@ class VisualizationPanel(ttk.Frame):
         result = analysis_result.nominal
         self._result = result
         self._bands = analysis_result.bands
+        self._nees = analysis_result.nees
         n = len(result.t)
         self._slider.config(to=max(1, n-1))
         self._playback_idx = 0
@@ -767,9 +818,45 @@ class VisualizationPanel(ttk.Frame):
         self._update_actuator_plots(result)
         self._update_disturbance_plots(result)
         self._update_ops_page(result)
+        self._update_frequency_page(analysis_result.linear)
+        self._update_budget_page(analysis_result.budget)
+        self._update_design_page(analysis_result.sizing, analysis_result.gains)
         self._cal_stale = True
         self._maybe_update_calibration()
         self._update_3d(0)
+
+    def _update_frequency_page(self, rep):
+        if rep is None:
+            self._freq_fig.clear()
+            self._freq_fig.text(0.5, 0.5, 'Run Linear Analysis to see the pointing loop\'s margins,\n'
+                                          'Bode, Nichols and Nyquist plots, and a validation run.',
+                                ha='center', va='center', color=TEXT, fontsize=9)
+        else:
+            frequency_page.draw(self._freq_fig, rep, self._style, self._legend)
+            self._plot_nb.select(self._freq_page)
+        self._freq_canvas.draw()
+
+    def _update_budget_page(self, budget):
+        if budget is None:
+            self._budget_fig.clear()
+            self._budget_fig.text(0.5, 0.5, 'Run Pointing Budget (flight layout) to fly one imaging strip\n'
+                                            'and see its line-of-sight errors and geolocation budget.',
+                                  ha='center', va='center', color=TEXT, fontsize=9)
+        else:
+            pointing_page.draw(self._budget_fig, budget, self._style, self._legend)
+            self._plot_nb.select(self._budget_page)
+        self._budget_canvas.draw()
+
+    def _update_design_page(self, sizing, gains):
+        if sizing is None and gains is None:
+            self._design_fig.clear()
+            self._design_fig.text(0.5, 0.5, 'Run Sizing for actuator margins, or Gain Design (flight layout)\n'
+                                            'for the PID trade between bandwidth and pointing accuracy.',
+                                  ha='center', va='center', color=TEXT, fontsize=9)
+        else:
+            design_page.draw(self._design_fig, sizing, gains, self._style, self._legend)
+            self._plot_nb.select(self._design_page)
+        self._design_canvas.draw()
 
     def _update_3d(self, idx: int):
         if self._result is not None:

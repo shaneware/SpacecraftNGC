@@ -14,7 +14,7 @@ slew limits, fault-monitor limits.  uplink.py copies it into FswParams; the Pyth
 (flight.py) and C++ (fsw_cpp/src/fsw.cpp) flight software read it from there.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..params import param
 from .messages import AdcsMode as M, SystemMode as S
@@ -53,17 +53,33 @@ class ModeConfig:
     ss_kp: float = param(1e-5, 'Sun-safe precession gain (N·m)')
     ss_spin_deg_s: float = param(3.0, 'Sun-safe spin (°/s)')
     ss_m_max: float = param(0.2, 'Sun-safe m_max (A·m²)')
-    pt_kp: float = param(2e-3, 'Pointing Kp (N·m)')
-    pt_kd: float = param(1.2e-2, 'Pointing Kd (N·m·s)')
+    pointing_law: str = param('PID', 'Pointing law (wheel modes)', choices=('PID', 'LQR', 'PD'),
+                              hint='  ← the ground designs the gains; the flight code is one law')
+    pid_wn_rad_s: float = param(0.11, 'PID bandwidth ωn (rad/s)', hint='  ← from the gain trade (Gain Design)')
+    pid_zeta: float = param(0.5, 'PID damping ratio ζ')
+    pid_int_ratio: float = param(0.25, 'PID integral pole p / ωn')
+    lqr_angle_deg: float = param(0.1, 'LQR acceptable attitude error (°)')
+    lqr_rate_deg_s: float = param(0.02, 'LQR acceptable rate error (°/s)')
+    lqr_int_deg_s: float = param(3.0, 'LQR acceptable error integral (°·s)')
+    lqr_torque_Nm: float = param(3e-6, 'LQR acceptable torque (N·m)')
+    pt_kp: float = param(2e-3, 'PD Kp (N·m, on q_vec)')
+    pt_kd: float = param(1.2e-2, 'PD Kd (N·m·s)')
+    pt_i_zone_deg: float = param(1.0, 'Integrate errors below (°)')
+    pt_i_max_Nm: float = param(1e-4, 'Integral torque limit (N·m)')
+    pt_ff_gravity: bool = param(False, 'Feedforward: gravity gradient')
+    pt_ff_dipole: bool = param(False, 'Feedforward: residual dipole')
+    pt_dipole_est_Am2: tuple = param((0.0, 0.0, 0.0), 'Residual dipole estimate (A·m²)')
     pt_dump: float = param(5e-4, 'Momentum dump gain (1/s)')
     pt_m_max: float = param(0.2, 'Dump m_max (A·m²)')
     pt_rate_deg_s: float = param(0.5, 'Pointing proportional rate cap (°/s)')
     cal_kd: float = param(1.2e-2, 'Calibration rate-tracking Kd (N·m·s)')
+    cal_kp: float = param(1e-3, 'Calibration attitude-tracking Kp (N·m/rad)')
     cal_rate_deg_s: float = param(0.5, 'Calibration rate amplitude (°/s)')
     cal_period_s: float = param(120.0, 'Calibration base period (s)')
     slew_rate_deg_s: float = param(0.5, 'Slew rate limit (°/s)', hint='  ← below the star tracker limit')
     slew_accel_deg_s2: float = param(0.05, 'Slew acceleration limit (°/s²)')
-    max_off_nadir_deg: float = param(30.0, 'Largest off-nadir angle for a target (°)')
+    max_off_nadir_deg: float = param(12.0, 'Largest off-nadir angle for a target (°)',
+                                     hint='  ← 12.4° keeps the GSD within 5 m (MIS-001)')
     imaging_lead_s: float = param(180.0, 'Slew time before an imaging window (s)',
                                   hint='  ← slew + settle; the planner checks each fits')
     fdir_enabled: bool = param(True, 'Fault monitors (FDIR) on')
@@ -75,3 +91,35 @@ class ModeConfig:
     fdir_rate_limit_deg_s: float = param(2.0, 'Rate limit in pointing modes (°/s)')
     fdir_pointing_limit_deg: float = param(10.0, 'Pointing-error limit (°)')
     fdir_pointing_time_s: float = param(30.0, 'Rate or pointing limit exceeded for (s)')
+
+    def pointing(self):
+        """The wheel pointing law whose ground design gives the pointing modes their gains."""
+        from ..control.laws import LQRWheels, PDGainWheels, PIDWheels      # here: laws import the messages
+        common = dict(k_dump=self.pt_dump, m_max=self.pt_m_max, max_slew_deg_s=self.pt_rate_deg_s,
+                      i_zone_deg=self.pt_i_zone_deg, i_max_Nm=self.pt_i_max_Nm, ff_gravity=self.pt_ff_gravity,
+                      ff_dipole=self.pt_ff_dipole, dipole_est_Am2=self.pt_dipole_est_Am2)
+        if self.pointing_law == 'PID':
+            return PIDWheels(wn_rad_s=self.pid_wn_rad_s, zeta=self.pid_zeta, int_ratio=self.pid_int_ratio, **common)
+        if self.pointing_law == 'LQR':
+            return LQRWheels(angle_max_deg=self.lqr_angle_deg, rate_max_deg_s=self.lqr_rate_deg_s,
+                             int_max_deg_s=self.lqr_int_deg_s, torque_max_Nm=self.lqr_torque_Nm, **common)
+        if self.pointing_law == 'PD':
+            return PDGainWheels(kp=self.pt_kp, kd=self.pt_kd, **common)
+        raise ValueError(f"unknown pointing law '{self.pointing_law}'")
+
+    def with_pointing(self, law) -> 'ModeConfig':
+        """This config with the pointing modes flying `law`: the inverse of pointing()."""
+        from ..control.laws import LQRWheels, PDGainWheels, PIDWheels
+        common = dict(pt_dump=law.k_dump, pt_m_max=law.m_max, pt_rate_deg_s=law.max_slew_deg_s,
+                      pt_i_zone_deg=law.i_zone_deg, pt_i_max_Nm=law.i_max_Nm, pt_ff_gravity=law.ff_gravity,
+                      pt_ff_dipole=law.ff_dipole, pt_dipole_est_Am2=tuple(law.dipole_est_Am2))
+        if isinstance(law, PIDWheels):
+            return replace(self, pointing_law='PID', pid_wn_rad_s=law.wn_rad_s, pid_zeta=law.zeta,
+                           pid_int_ratio=law.int_ratio, **common)
+        if isinstance(law, LQRWheels):
+            return replace(self, pointing_law='LQR', lqr_angle_deg=law.angle_max_deg,
+                           lqr_rate_deg_s=law.rate_max_deg_s, lqr_int_deg_s=law.int_max_deg_s,
+                           lqr_torque_Nm=law.torque_max_Nm, **common)
+        if isinstance(law, PDGainWheels):
+            return replace(self, pointing_law='PD', pt_kp=law.kp, pt_kd=law.kd, **common)
+        raise TypeError(f'{type(law).__name__} is not a wheel pointing law the modes can fly')

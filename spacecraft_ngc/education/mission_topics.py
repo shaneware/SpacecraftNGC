@@ -133,14 +133,16 @@ MISSION_TOPICS = {
         "worked_example": (
             "WORKED EXAMPLE: Allocating the pointing requirement\n"
             "───────────────────────────────────────────────────\n"
-            "MIS-003: the target must land in the central 60% of a 10 km swath.\n"
-            "  Allowed offset = (10 km − 60% × 10 km) / 2 = 2 km on each side.\n"
+            "MIS-003: the target must pass within 2 km of the strip's centre line, so a 15 km\n"
+            "  parcel fits in the 19.4 km swath: (19.4 − 15) / 2 = 2.2 km, rounded down to 2 km.\n"
             "  As an angle from 500 km: 2 / 500 = 4.0e-3 rad = 0.23°.\n"
             "Allocation (3σ):\n"
             "  ADCS pointing (ADCS-002)          0.10°\n"
             "  Payload-to-bus alignment          0.05°\n"
             "  Thermal distortion, orbit, timing 0.05°\n"
-            "  Root-sum-square: √(0.10² + 0.05² + 0.05²) = 0.12°, inside 0.23° with ~2× margin."
+            "  Root-sum-square: √(0.10² + 0.05² + 0.05²) = 0.12°, inside 0.23° with ~2× margin.\n"
+            "The Pointing Budget analysis replaces these placeholders with what the flown strip measured\n"
+            "(see the 'Pointing Budgets' topic)."
         ),
     },
 
@@ -307,7 +309,7 @@ MISSION_TOPICS = {
                     "hardware.  The flight software (FSW) is the code that would run on the flight "
                     "computer.  They meet only at fixed-size messages, written down in an "
                     "interface control document (spacecraft_ngc/fsw/ICD.md).  Once, at start:\n\n"
-                    "  FswParams (4,220 bytes): the flight parameter table: estimator, filter tuning, "
+                    "  FswParams (4,646 bytes): the flight parameter table: estimator, filter tuning, "
                     "onboard IGRF coefficients, control law and gains, the hardware layout, and the mode "
                     "manager's thresholds.  The FSW answers with "
                     "FswInitResult (1 byte): accepted, or the first problem found.\n\n"
@@ -318,7 +320,7 @@ MISSION_TOPICS = {
                     "target attitude for single-law runs.\n"
                     "  ActuatorCommand (145 bytes): the command for each rod and wheel, the payload "
                     "switch.\n"
-                    "  Telemetry (394 bytes): what the FSW believes, where each belief came from, its "
+                    "  Telemetry (442 bytes): what the FSW believes, where each belief came from, its "
                     "covariance, the modes, the guidance reference, unit health, command "
                     "acknowledgements and events.\n\n"
                     "The messages are defined once, in messages.toml.  A generator writes the Python "
@@ -380,13 +382,14 @@ MISSION_TOPICS = {
         "worked_example": (
             "WORKED EXAMPLE: Will the messages fit on a serial link?\n"
             "───────────────────────────────────────────────────────\n"
-            "Per step: 355 + 78 + 145 + 394 = 972 bytes, plus a 2-byte id per message = 980 bytes.\n"
-            "At 10 Hz: 9,800 bytes/s.\n"
+            "Per step: 355 + 78 + 145 + 442 = 1,020 bytes, plus a 2-byte id per message = 1,028 bytes.\n"
+            "At 10 Hz: 10,280 bytes/s.\n"
             "A 115,200 baud UART with 8N1 framing moves 115,200 / 10 = 11,520 bytes/s.\n"
-            "Utilization: 9,800 / 11,520 = 85%: too close; a checksum and resends would not fit.\n"
+            "Utilization: 10,280 / 11,520 = 89%: too close; a checksum and resends would not fit.\n"
             "At 921,600 baud it would be 11%.  Telemetry grew from 83 to 285 bytes when the MEKF "
-            "added its covariance, then to 394 with modes and FDIR: budget the link before "
-            "choosing the PIL transport."
+            "added its covariance, to 394 with modes and FDIR, then to 442 when Phase 5 reported "
+            "the integral and feedforward torques: budget the link before choosing the PIL "
+            "transport."
         ),
     },
 }

@@ -68,7 +68,16 @@ def star_rates(t: np.ndarray, q: np.ndarray, max_gap_s: float) -> tuple[np.ndarr
 
 def calibrate_gyro(d: Downlink, max_gap_s: float = 5.0, mask: np.ndarray = None) -> GyroCalibration:
     k, w_star = star_rates(d.t, d.star_q, max_gap_s)
-    g = 0.5 * (d.gyro[k] + d.gyro[k + 1])               # the gyro's average over the same interval
+    # The gyro's average over the same interval as the star pair.  The telemetry's frame
+    # average (delta angle / Δt) covers it exactly.  Two end-point samples are a poor stand-in:
+    # they carry the full per-sample noise, and on a sinusoidal maneuver their mean is low by
+    # (ωΔt)²/12, which the fit cannot tell from a scale-factor error.
+    if d.gyro_mean is not None:
+        g = d.gyro_mean[k + 1].copy()
+        gap = np.diff(d.t)[k] > max_gap_s
+        g[gap] = np.nan
+    else:
+        g = 0.5 * (d.gyro[k] + d.gyro[k + 1])
     keep = ~np.isnan(g[:, 0])
     if mask is not None:
         keep &= mask[k]

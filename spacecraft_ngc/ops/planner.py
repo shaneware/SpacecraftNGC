@@ -59,11 +59,11 @@ def _sites(targets, t, epoch_jd) -> np.ndarray:
                      for x in targets])
 
 
-def slew_angle(layout: g.Layout, r, v, t_exec, t_start, site_start, epoch_jd) -> float:
-    """Angle (rad) from the nadir attitude at the slew start to the target attitude at the window start."""
+def slew_angle(layout: g.Layout, r, v, t_exec, t_start, roll, epoch_jd) -> float:
+    """Angle (rad) from the nadir attitude at the slew start to the strip attitude at the window start."""
     q0 = g.nadir(layout, r, sun_vector_eci(t_exec, epoch_jd))
     r1, v1 = g.predict(r, v, t_start - t_exec)
-    q1, _ = g.sunward_ground_target(layout, r1, v1, site_start, sun_vector_eci(t_start, epoch_jd))
+    q1, _ = g.sunward_strip(layout, r1, v1, roll, sun_vector_eci(t_start, epoch_jd))
     return 2.0 * float(np.arccos(min(1.0, abs(float(q0 @ q1)))))     # |q0·q1| = cos(θ/2); q and −q alike
 
 
@@ -95,14 +95,14 @@ def find_windows(r, v, t0, horizon_s, targets, epoch_jd, layout: g.Layout, max_o
             sun = sun_vector_eci(t, epoch_jd)
             if np.degrees(np.arcsin(site @ sun / np.linalg.norm(site))) < MIN_SUN_ELEVATION_DEG:
                 continue
-            q, _ = g.sunward_ground_target(layout, ri, vi, site, sun)
+            roll = g.strip_roll(ri, vi, site)
+            q, _ = g.sunward_strip(layout, ri, vi, roll, sun)
             if min(g.keep_out_margins(layout, q, ri, sun)) < 0.0:
                 continue
             t_start = t - 0.5 * duration_s
             t_exec = t_start - lead_s
             r_exec, v_exec = g.predict(ri, vi, t_exec - t)
-            theta = slew_angle(layout, r_exec, v_exec, t_exec, t_start,
-                               _sites([target], t_start, epoch_jd)[0], epoch_jd)
+            theta = slew_angle(layout, r_exec, v_exec, t_exec, t_start, roll, epoch_jd)
             if g.slew_time(theta, slew_rate, slew_accel) + SETTLE_S > lead_s:
                 continue
             out.append(Window(target, t, float(a[i]), duration_s, t_exec))

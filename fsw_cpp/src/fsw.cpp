@@ -1,6 +1,7 @@
 #include "ngc/fsw.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ngc {
 
@@ -16,16 +17,60 @@ bool in_range(E value, E last) {
     return static_cast<std::uint8_t>(value) <= static_cast<std::uint8_t>(last);
 }
 
+// The wheel pointing block: every gain finite, every limit at least zero.  A NaN gain
+// would turn every torque command into NaN; std::isfinite rejects NaN and infinity.
+// tau_sat may be infinite (no wheels fitted: nothing saturates), so it only needs >= 0.
+bool pointing_gains_ok(const FswParams& p) {
+    for (std::size_t i = 0; i < 9; ++i)
+        if (!std::isfinite(p.wp_Kp[i]) || !std::isfinite(p.wp_Ki[i]) || !std::isfinite(p.wp_Kd[i])) return false;
+    return p.wp_p_limit >= 0.0 && p.wp_i_zone >= 0.0 && p.wp_i_max >= 0.0 && p.wp_tau_sat >= 0.0 &&
+           p.wp_dump >= 0.0 && p.wp_m_max >= 0.0;   // each comparison is false for NaN
+}
+
+// Uploaded sensor calibration (see spacecraft_ngc/fsw/calibration.py).
+//   magnetometer  B = T (B_meas − b)     gyro  ω = C ω_meas,  C = K⁻¹
+// The table stores T − I and C − I.  Every field of a fresh FswParams is zero, so a table
+// sent without a calibration means "no correction" instead of zeroing every reading: a
+// parameter table should be safe when a field is left at its default.
+//
+// The arrays are row by row; Eigen stores matrices column by column unless told otherwise.
+// Map<const RowMajor matrix> reads the std::array in place, with no copy, in the order it
+// was written.  Reading it as the default (column-major) would silently transpose T.
+using RowMat3 = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>;
+
+Mat3 correction(const std::array<double, 9>& delta) {
+    return Mat3::Identity() + Eigen::Map<const RowMat3>(delta.data());
+}
+
+// A correction must be finite and invertible: a singular T or C would collapse a sensor's
+// three axes onto a plane, and the estimator would see a field or rate that never happens.
+bool calibration_ok(const FswParams& p) {
+    for (double x : p.cal_mag_dT) if (!std::isfinite(x)) return false;
+    for (double x : p.cal_mag_b) if (!std::isfinite(x)) return false;
+    for (double x : p.cal_gyro_dC) if (!std::isfinite(x)) return false;
+    return std::abs(correction(p.cal_mag_dT).determinant()) > 1e-6 &&
+           std::abs(correction(p.cal_gyro_dC).determinant()) > 1e-6;
+}
+
+// Correct the raw readings once, so the estimator and control laws all use the same values.
+void correct_sensors(const FswParams& p, SensorFrame& f) {
+    store(correction(p.cal_mag_dT) * (vec3(f.mag_B) - vec3(p.cal_mag_b)), f.mag_B);
+    store(correction(p.cal_gyro_dC) * vec3(f.imu_omega), f.imu_omega);
+}
+
 }  // namespace
 
 InitStatus Fsw::init(const FswParams& p) {
     // !(dt > 0) rather than dt <= 0: it is also true for NaN, where every comparison is false.
     if (!(p.dt > 0.0)) return InitStatus::BAD_PERIOD;
     if (!in_range(p.estimator, EstimatorKind::MEKF) || !in_range(p.vector_method, VectorMethod::TRIAD) ||
-        !in_range(p.field_model, FieldModelKind::FIXED_DIPOLE) || !in_range(p.control, ControlLawKind::SUN_SAFE))
+        !in_range(p.field_model, FieldModelKind::FIXED_DIPOLE) || !in_range(p.control, ControlLawKind::WHEEL_POINTING))
         return InitStatus::BAD_ENUM;
     if (p.n_wheels > MAX_WHEELS) return InitStatus::TOO_MANY_WHEELS;
     if (p.n_rods > MAX_RODS) return InitStatus::TOO_MANY_RODS;
+    if (!calibration_ok(p)) return InitStatus::BAD_CALIBRATION;
+    if ((p.modes_enabled || p.control == ControlLawKind::WHEEL_POINTING) && !pointing_gains_ok(p))
+        return InitStatus::BAD_LIMIT;
     if (p.modes_enabled) {
         if (!in_range(p.initial_system_mode, SystemMode::NOMINAL) || !in_range(p.initial_adcs_mode, AdcsMode::INERTIAL))
             return InitStatus::BAD_ENUM;
@@ -63,21 +108,23 @@ void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorC
     actuators = ActuatorCommand{};
     telemetry = Telemetry{};
     Knowledge k;
+    SensorFrame corrected = frame;    // a copy: the struct holds only fixed-size members
+    correct_sensors(params_, corrected);
     if (params_.modes_enabled) {
-        SensorFrame masked = frame;   // a copy: the struct holds only fixed-size members
-        modes_.mask(masked);          // isolated units never reach the estimator
-        k = estimate(masked);
+        modes_.mask(corrected);       // isolated units never reach the estimator
+        k = estimate(corrected);
         fill_knowledge(k, telemetry);
-        modes_.step(frame, masked, k, command, actuators, telemetry);
+        // FDIR gets the raw frame: it judges the hardware, not the ground's corrections.
+        modes_.step(frame, corrected, k, command, actuators, telemetry);
         return;
     }
-    k = estimate(frame);
-    step_direct(frame, command, k, actuators);
+    k = estimate(corrected);
+    step_direct(corrected, command, k, actuators, telemetry);
     fill_knowledge(k, telemetry);
 }
 
 void Fsw::step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
-                      ActuatorCommand& actuators) {
+                      ActuatorCommand& actuators, Telemetry& telemetry) {
     // Stored wheel momentum in body axes: h = Σ axis_i · h_i, from the tachometers.
     // Never index past what both the table and the frame say is fitted.
     const std::size_t n = std::min<std::size_t>({frame.n_wheels, params_.n_wheels, MAX_WHEELS});
@@ -103,7 +150,11 @@ void Fsw::step_direct(const SensorFrame& frame, const GroundCommand& command, co
     inputs.has_sun = frame.css_valid || frame.sun_valid;
     if (frame.css_valid) inputs.sun = vec3(frame.css_s);
     else if (frame.sun_valid) inputs.sun = vec3(frame.sun_s);
+    inputs.has_r = true;                       // navigation: the position for feedforward
+    inputs.r = vec3(frame.gnss_r);
     const ControlOutput u = controller_.step(inputs);
+    store(u.tau_int, telemetry.tau_int);
+    store(u.tau_ff, telemetry.tau_ff);
     store(u.dipole, actuators.dipole);
     store(u.wheel_torque, actuators.wheel_torque);
     WheelHealth all{};

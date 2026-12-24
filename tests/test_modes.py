@@ -253,8 +253,10 @@ class Planner(unittest.TestCase):
         for w in windows:
             t_start = w.t_mid - 30.0
             r1, v1 = g.predict(r, v, w.exec_time)
-            site = g.site_eci(w.target.lat_deg * DEG, w.target.lon_deg * DEG, w.target.alt_m, t_start, cfg.epoch_jd)
-            theta = slew_angle(L, r1, v1, w.exec_time, t_start, site, cfg.epoch_jd)
+            r_mid, v_mid = g.predict(r, v, w.t_mid)         # the strip's roll, set from mid-window
+            site = g.site_eci(w.target.lat_deg * DEG, w.target.lon_deg * DEG, w.target.alt_m, w.t_mid, cfg.epoch_jd)
+            roll = g.strip_roll(r_mid, v_mid, site)
+            theta = slew_angle(L, r1, v1, w.exec_time, t_start, roll, cfg.epoch_jd)
             self.assertLessEqual(g.slew_time(theta, p.slew_rate, p.slew_accel) + SETTLE_S, p.imaging_lead)
         # replanning from a later orbit state finds the same passes a few seconds apart: never
         # chosen twice, and never overlapping what is already uplinked
@@ -290,14 +292,27 @@ class ParameterTable(unittest.TestCase):
         # initial modes change as a pair the tables allow (SAFE allows only DETUMBLE and SUN_SAFE)
         pairs = {'initial_system_mode': dict(initial_system_mode='COMMISSIONING', initial_adcs_mode='SUN_SAFE'),
                  'initial_adcs_mode': dict(initial_adcs_mode='SUN_SAFE')}
+        # a law's design parameters reach the table only when that law is chosen
+        law_of = {'lqr_': 'LQR', 'pt_kp': 'PD', 'pt_kd': 'PD'}
         for f in fields(ModeConfig):
             v = getattr(ModeConfig(), f.name)
             if f.name in pairs:
                 kw = pairs[f.name]
             elif isinstance(v, bool):
                 kw = {f.name: not v}
+            elif isinstance(v, str):
+                kw = {f.name: next(c for c in f.metadata['choices'] if c != v)}
+            elif isinstance(v, tuple):
+                kw = {f.name: tuple(x * 2 + 1 for x in v)}
             else:
                 kw = {f.name: type(v)(v * 2 + 1)}
+            law = next((name for prefix, name in law_of.items() if f.name.startswith(prefix)), None)
+            if law:
+                kw['pointing_law'] = law
+                base_law = fsw_params(replace(base, modes=ModeConfig(pointing_law=law))).pack()
+                p = fsw_params(replace(base, modes=replace(ModeConfig(), **kw))).pack()
+                self.assertNotEqual(p, base_law, f.name)
+                continue
             p = fsw_params(replace(base, modes=replace(ModeConfig(), **kw))).pack()
             self.assertNotEqual(p, p0, f.name)
         with self.assertRaisesRegex(ValueError, 'not allowed'):

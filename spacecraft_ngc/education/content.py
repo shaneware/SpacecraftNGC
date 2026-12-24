@@ -640,7 +640,7 @@ TOPICS = {
                     "both control torque magnitude and attitude determination accuracy."
                 ),
                 "key_points": [
-                    "Draw independent noise realizations per run — don't reuse seeds.",
+                    "Give each run its own child seed; keep the campaign seed so the whole set repeats.",
                     "Include all uncertainty sources; missing one can corrupt confidence intervals.",
                     "Orbit insertion error changes field strength → propagates to control margin.",
                 ],
@@ -684,6 +684,22 @@ TOPICS.update(CPP_TOPICS)
 from .operations_topics import OPERATIONS_TOPICS  # noqa: E402  (sun-safe, guidance, modes, FDIR, operations)
 
 TOPICS.update(OPERATIONS_TOPICS)
+
+from .control_topics import CONTROL_TOPICS  # noqa: E402  (PID, LQR, loop analysis, discrete control)
+
+TOPICS.update(CONTROL_TOPICS)
+
+from .imaging_topics import IMAGING_TOPICS  # noqa: E402  (push-broom imaging, pointing budgets, geolocation)
+
+TOPICS.update(IMAGING_TOPICS)
+
+from .campaign_topics import CAMPAIGN_TOPICS  # noqa: E402  (flight units, calibration upload, campaigns, tip-off MC)
+
+TOPICS.update(CAMPAIGN_TOPICS)
+
+from .design_topics import DESIGN_TOPICS  # noqa: E402  (actuator sizing, gain design)
+
+TOPICS.update(DESIGN_TOPICS)
 
 
 def get_topic_list() -> list[tuple[str, str, str]]:
