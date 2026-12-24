@@ -54,8 +54,8 @@ class SunSensor(Sensor):
         return cls(name=name, product=product, mount=mount, rate_hz=rate_hz,
                    accuracy_deg=ds.value('accuracy_deg'), fov_deg=ds.value('fov_deg'))
 
-    def start(self, rng, full_errors):
-        return _SunRun(self, rng, full_errors)
+    def start(self, rng, full_errors, hw=None):
+        return _SunRun(self, rng, full_errors, hw)
 
 
 class _SunRun(SensorRun):
@@ -93,8 +93,8 @@ class CoarseSunSensors(Sensor):
         return cls(name=name, product=product, mount=mount, accuracy_deg=ds.value('accuracy_deg'),
                    rate_hz=rate_hz or ds.value('update_rate_hz'))
 
-    def start(self, rng, full_errors):
-        return _CssRun(self, rng, full_errors)
+    def start(self, rng, full_errors, hw=None):
+        return _CssRun(self, rng, full_errors, hw)
 
 
 class _CssRun(SensorRun):
@@ -131,13 +131,13 @@ class StarTracker(Sensor):
                    earth_exclusion_deg=ds.value('earth_exclusion_deg'),
                    max_rate_deg_s=ds.value('max_rate_deg_s'))
 
-    def start(self, rng, full_errors):
-        return _StarRun(self, rng, full_errors)
+    def start(self, rng, full_errors, hw=None):
+        return _StarRun(self, rng, full_errors, hw)
 
 
 class _StarRun(SensorRun):
-    def __init__(self, sensor, rng, full_errors):
-        super().__init__(sensor, rng, full_errors)
+    def __init__(self, sensor, rng, full_errors, hw=None):
+        super().__init__(sensor, rng, full_errors, hw)
         self.q_mis = dcm_to_quat(self.R_mis)     # fixed mounting error, applied to every solution
 
     def measure(self, truth: Truth, dt: float) -> Reading:

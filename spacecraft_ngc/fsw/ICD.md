@@ -94,6 +94,7 @@ Which control law the flight software runs.
 | 4 | `PD_WHEELS` | PD pointing, reaction wheels, magnetic momentum dumping |
 | 5 | `CAL_MANEUVER` | calibration maneuver, reaction wheels |
 | 6 | `SUN_SAFE` | sun-safe spin, magnetorquers only |
+| 7 | `WHEEL_POINTING` | gain-matrix pointing, reaction wheels (PID or LQR gains designed on the ground: wp_*) |
 
 ## Enum `SystemMode`
 
@@ -231,8 +232,9 @@ Result of loading a flight parameter table.
 | 5 | `TOO_MANY_RODS` | more rods than MAX_RODS |
 | 6 | `BAD_LIMIT` | a limit, gain or threshold not positive where it must be |
 | 7 | `BAD_MODE` | the initial ADCS mode is not allowed in the initial system mode |
+| 8 | `BAD_CALIBRATION` | a sensor correction is not finite, or would make a sensor singular |
 
-## `FswParams` (id 5, 4220 bytes)
+## `FswParams` (id 5, 4646 bytes)
 
 The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 
@@ -258,68 +260,79 @@ The flight parameter table, sent once before the first step.  The flight softwar
 | 266 | `mekf_R_star` | f64[9] | rad² | MEKF: star-tracker attitude noise covariance, body axes, row by row |
 | 338 | `mekf_sun_sigma` | f64 | rad | MEKF: sun-sensor direction error, 1σ |
 | 346 | `mekf_mag_sigma` | f64 | rad | MEKF: magnetometer direction error per axis, 1σ |
-| 354 | `field_model` | FieldModelKind | - | Onboard reference field model |
-| 355 | `igrf_nmax` | u8 | - | Degree of the onboard IGRF (at most IGRF_NMAX) |
-| 356 | `igrf_g` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized g(n, m) at the epoch |
-| 1924 | `igrf_h` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized h(n, m) at the epoch |
-| 3492 | `control` | ControlLawKind | - | Control law to run |
-| 3493 | `ctrl_kp` | f64 | N·m | Proportional gain (PD laws) |
-| 3501 | `ctrl_kd` | f64 | N·m·s | Derivative gain (PD laws, calibration maneuver) |
-| 3509 | `ctrl_gain` | f64 | law-specific | B-dot k (A·m²·s/T), rate-damping k (N·m·s) or momentum-dump k (1/s) |
-| 3517 | `ctrl_m_max` | f64 | A·m² | Dipole limit |
-| 3525 | `ctrl_rate` | f64 | rad/s | Wheel PD slew-rate limit, or calibration-maneuver rate amplitude |
-| 3533 | `ctrl_period` | f64 | s | Calibration-maneuver base period |
-| 3541 | `ctrl_spin` | f64 | rad/s | Sun-safe spin rate about the array normal |
-| 3549 | `n_rods` | u8 | - | Magnetorquer rods fitted |
-| 3550 | `rod_axes` | f64[ROD_AXES] | - | Unit dipole axis of each rod, body axes, rod by rod |
-| 3694 | `rod_m_max` | f64[MAX_RODS] | A·m² | Dipole limit of each rod |
-| 3742 | `wheel_tau_max` | f64[MAX_WHEELS] | N·m | Motor torque limit of each wheel |
-| 3790 | `wheel_h_max` | f64[MAX_WHEELS] | N·m·s | Momentum limit of each wheel |
-| 3838 | `modes_enabled` | bool | - | Run the mode manager, guidance and FDIR; false runs the one control law in `control` |
-| 3839 | `initial_system_mode` | SystemMode | - | System mode at boot (SAFE at separation; a later phase may start elsewhere) |
-| 3840 | `initial_adcs_mode` | AdcsMode | - | ADCS mode at boot |
-| 3841 | `array_axis` | f64[3] | - | Solar-array normal, body axes |
-| 3865 | `payload_axis` | f64[3] | - | Imager boresight, body axes |
-| 3889 | `payload_track_axis` | f64[3] | - | Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis |
-| 3913 | `has_star_tracker` | bool | - | A star tracker is fitted |
-| 3914 | `star_axis` | f64[3] | - | Star-tracker boresight, body axes |
-| 3938 | `star_sun_excl` | f64 | rad | Star-tracker Sun keep-out half-cone |
-| 3946 | `star_earth_excl` | f64 | rad | Star-tracker keep-out from the Earth limb |
-| 3954 | `payload_sun_excl` | f64 | rad | Imager Sun keep-out half-cone |
-| 3962 | `detumble_exit_rate` | f64 | rad/s | DETUMBLE → SUN_SAFE below this rate |
-| 3970 | `detumble_exit_time` | f64 | s | … held for this long |
-| 3978 | `detumble_entry_rate` | f64 | rad/s | SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin) |
-| 3986 | `soc_safe` | f64 | - | State of charge below which the spacecraft goes SAFE |
-| 3994 | `soc_charge` | f64 | - | Nominal NADIR → SUN_POINT below this state of charge |
-| 4002 | `soc_resume` | f64 | - | SUN_POINT → NADIR above this state of charge |
-| 4010 | `soc_imaging` | f64 | - | Imaging allowed at or above this state of charge |
-| 4018 | `bdot_gain` | f64 | A·m²·s/T | Modes: DETUMBLE B-dot gain |
-| 4026 | `bdot_m_max` | f64 | A·m² | Modes: DETUMBLE dipole limit |
-| 4034 | `ss_gain` | f64 | A·m²·s/T | Modes: SUN_SAFE spin B-dot gain |
-| 4042 | `ss_kp` | f64 | N·m | Modes: SUN_SAFE precession gain |
-| 4050 | `ss_spin` | f64 | rad/s | Modes: SUN_SAFE spin rate about the array normal |
-| 4058 | `ss_m_max` | f64 | A·m² | Modes: SUN_SAFE dipole limit |
-| 4066 | `pt_kp` | f64 | N·m | Modes: wheel pointing proportional gain |
-| 4074 | `pt_kd` | f64 | N·m·s | Modes: wheel pointing derivative gain |
-| 4082 | `pt_dump` | f64 | 1/s | Modes: momentum-dump gain |
-| 4090 | `pt_m_max` | f64 | A·m² | Modes: momentum-dump dipole limit |
-| 4098 | `pt_rate` | f64 | rad/s | Modes: proportional-term rate cap (as PD wheels) |
-| 4106 | `cal_kd` | f64 | N·m·s | Modes: calibration-maneuver rate-tracking gain |
-| 4114 | `cal_rate` | f64 | rad/s | Modes: calibration-maneuver rate amplitude |
-| 4122 | `cal_period` | f64 | s | Modes: calibration-maneuver base period |
-| 4130 | `slew_rate` | f64 | rad/s | Guidance: slew rate limit |
-| 4138 | `slew_accel` | f64 | rad/s² | Guidance: slew acceleration limit |
-| 4146 | `max_off_nadir` | f64 | rad | Guidance: largest off-nadir angle for a ground target |
-| 4154 | `imaging_lead` | f64 | s | Guidance: slew time allowed before an imaging window starts |
-| 4162 | `fdir_enabled` | bool | - | Run the fault monitors |
-| 4163 | `fdir_imu_time` | f64 | s | IMU without data for this long: failed |
-| 4171 | `fdir_mag_samples` | u8 | - | This many identical magnetometer samples in a row: frozen |
-| 4172 | `fdir_star_time` | f64 | s | Star tracker without a solution, while predicted clear, for this long: failed |
-| 4180 | `fdir_wheel_time` | f64 | s | Wheel momentum off its command for this long: failed |
-| 4188 | `fdir_wheel_tol` | f64 | N·m | Allowed difference between commanded and measured wheel torque |
-| 4196 | `fdir_rate_limit` | f64 | rad/s | Body-rate limit in wheel pointing modes |
-| 4204 | `fdir_pointing_limit` | f64 | rad | Pointing-error limit in wheel pointing modes |
-| 4212 | `fdir_pointing_time` | f64 | s | … exceeded for this long |
+| 354 | `cal_mag_dT` | f64[9] | - | Magnetometer correction T − I, row by row: B = T (B_meas − cal_mag_b).  All zero: no correction |
+| 426 | `cal_mag_b` | f64[3] | T | Magnetometer hard-iron bias, removed before T |
+| 450 | `cal_gyro_dC` | f64[9] | - | Gyro correction C − I, row by row: ω = C ω_meas (C = K⁻¹, scale factor and axes).  All zero: no correction |
+| 522 | `field_model` | FieldModelKind | - | Onboard reference field model |
+| 523 | `igrf_nmax` | u8 | - | Degree of the onboard IGRF (at most IGRF_NMAX) |
+| 524 | `igrf_g` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized g(n, m) at the epoch |
+| 2092 | `igrf_h` | f64[IGRF_COEFFS] | nT | Schmidt semi-normalized h(n, m) at the epoch |
+| 3660 | `control` | ControlLawKind | - | Control law to run |
+| 3661 | `ctrl_kp` | f64 | N·m | Proportional gain (PD laws) |
+| 3669 | `ctrl_kd` | f64 | N·m·s | Derivative gain (PD laws, calibration maneuver) |
+| 3677 | `ctrl_gain` | f64 | law-specific | B-dot k (A·m²·s/T), rate-damping k (N·m·s) or momentum-dump k (1/s) |
+| 3685 | `ctrl_m_max` | f64 | A·m² | Dipole limit |
+| 3693 | `ctrl_rate` | f64 | rad/s | Wheel PD slew-rate limit, or calibration-maneuver rate amplitude |
+| 3701 | `ctrl_period` | f64 | s | Calibration-maneuver base period |
+| 3709 | `ctrl_spin` | f64 | rad/s | Sun-safe spin rate about the array normal |
+| 3717 | `n_rods` | u8 | - | Magnetorquer rods fitted |
+| 3718 | `rod_axes` | f64[ROD_AXES] | - | Unit dipole axis of each rod, body axes, rod by rod |
+| 3862 | `rod_m_max` | f64[MAX_RODS] | A·m² | Dipole limit of each rod |
+| 3910 | `wheel_tau_max` | f64[MAX_WHEELS] | N·m | Motor torque limit of each wheel |
+| 3958 | `wheel_h_max` | f64[MAX_WHEELS] | N·m·s | Momentum limit of each wheel |
+| 4006 | `modes_enabled` | bool | - | Run the mode manager, guidance and FDIR; false runs the one control law in `control` |
+| 4007 | `initial_system_mode` | SystemMode | - | System mode at boot (SAFE at separation; a later phase may start elsewhere) |
+| 4008 | `initial_adcs_mode` | AdcsMode | - | ADCS mode at boot |
+| 4009 | `array_axis` | f64[3] | - | Solar-array normal, body axes |
+| 4033 | `payload_axis` | f64[3] | - | Imager boresight, body axes |
+| 4057 | `payload_track_axis` | f64[3] | - | Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis |
+| 4081 | `has_star_tracker` | bool | - | A star tracker is fitted |
+| 4082 | `star_axis` | f64[3] | - | Star-tracker boresight, body axes |
+| 4106 | `star_sun_excl` | f64 | rad | Star-tracker Sun keep-out half-cone |
+| 4114 | `star_earth_excl` | f64 | rad | Star-tracker keep-out from the Earth limb |
+| 4122 | `payload_sun_excl` | f64 | rad | Imager Sun keep-out half-cone |
+| 4130 | `detumble_exit_rate` | f64 | rad/s | DETUMBLE → SUN_SAFE below this rate |
+| 4138 | `detumble_exit_time` | f64 | s | … held for this long |
+| 4146 | `detumble_entry_rate` | f64 | rad/s | SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin) |
+| 4154 | `soc_safe` | f64 | - | State of charge below which the spacecraft goes SAFE |
+| 4162 | `soc_charge` | f64 | - | Nominal NADIR → SUN_POINT below this state of charge |
+| 4170 | `soc_resume` | f64 | - | SUN_POINT → NADIR above this state of charge |
+| 4178 | `soc_imaging` | f64 | - | Imaging allowed at or above this state of charge |
+| 4186 | `bdot_gain` | f64 | A·m²·s/T | Modes: DETUMBLE B-dot gain |
+| 4194 | `bdot_m_max` | f64 | A·m² | Modes: DETUMBLE dipole limit |
+| 4202 | `ss_gain` | f64 | A·m²·s/T | Modes: SUN_SAFE spin B-dot gain |
+| 4210 | `ss_kp` | f64 | N·m | Modes: SUN_SAFE precession gain |
+| 4218 | `ss_spin` | f64 | rad/s | Modes: SUN_SAFE spin rate about the array normal |
+| 4226 | `ss_m_max` | f64 | A·m² | Modes: SUN_SAFE dipole limit |
+| 4234 | `wp_Kp` | f64[9] | N·m/rad | Wheel pointing (WHEEL_POINTING law and the mode manager's pointing modes): proportional gain matrix, row by row |
+| 4306 | `wp_Ki` | f64[9] | N·m/(rad·s) | Wheel pointing: integral gain matrix, row by row |
+| 4378 | `wp_Kd` | f64[9] | N·m·s/rad | Wheel pointing: derivative (rate) gain matrix, row by row |
+| 4450 | `wp_p_limit` | f64 | N·m | Wheel pointing: cap on the proportional torque, which limits the commanded slew rate |
+| 4458 | `wp_i_zone` | f64 | rad | Wheel pointing: errors at or above this are not summed (anti-windup) |
+| 4466 | `wp_i_max` | f64 | N·m | Wheel pointing: cap on the integral torque |
+| 4474 | `wp_tau_sat` | f64 | N·m | Wheel pointing: a command above this saturates the wheels; the sum pauses (anti-windup) |
+| 4482 | `wp_dump` | f64 | 1/s | Wheel pointing: momentum-dump gain |
+| 4490 | `wp_m_max` | f64 | A·m² | Wheel pointing: momentum-dump dipole limit |
+| 4498 | `wp_ff_gravity` | bool | - | Wheel pointing: cancel the predicted gravity-gradient torque |
+| 4499 | `wp_ff_dipole` | bool | - | Wheel pointing: cancel the torque on the estimated residual dipole |
+| 4500 | `wp_dipole_est` | f64[3] | A·m² | Wheel pointing: residual dipole measured in ground test, body axes |
+| 4524 | `cal_kd` | f64 | N·m·s | Modes: calibration-maneuver rate-tracking gain |
+| 4532 | `cal_kp` | f64 | N·m/rad | Modes: calibration-maneuver attitude-tracking gain |
+| 4540 | `cal_rate` | f64 | rad/s | Modes: calibration-maneuver rate amplitude |
+| 4548 | `cal_period` | f64 | s | Modes: calibration-maneuver base period |
+| 4556 | `slew_rate` | f64 | rad/s | Guidance: slew rate limit |
+| 4564 | `slew_accel` | f64 | rad/s² | Guidance: slew acceleration limit |
+| 4572 | `max_off_nadir` | f64 | rad | Guidance: largest off-nadir angle for a ground target |
+| 4580 | `imaging_lead` | f64 | s | Guidance: slew time allowed before an imaging window starts |
+| 4588 | `fdir_enabled` | bool | - | Run the fault monitors |
+| 4589 | `fdir_imu_time` | f64 | s | IMU without data for this long: failed |
+| 4597 | `fdir_mag_samples` | u8 | - | This many identical magnetometer samples in a row: frozen |
+| 4598 | `fdir_star_time` | f64 | s | Star tracker without a solution, while predicted clear, for this long: failed |
+| 4606 | `fdir_wheel_time` | f64 | s | Wheel momentum off its command for this long: failed |
+| 4614 | `fdir_wheel_tol` | f64 | N·m | Allowed difference between commanded and measured wheel torque |
+| 4622 | `fdir_rate_limit` | f64 | rad/s | Body-rate limit in wheel pointing modes |
+| 4630 | `fdir_pointing_limit` | f64 | rad | Pointing-error limit in wheel pointing modes |
+| 4638 | `fdir_pointing_time` | f64 | s | … exceeded for this long |
 
 ## `FswInitResult` (id 6, 1 bytes)
 
@@ -389,7 +402,7 @@ What the flight software asks of the actuators this step: the body-axis requests
 | 96 | `wheel_motor_torque` | f64[MAX_WHEELS] | N·m | Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) |
 | 144 | `payload_on` | bool | - | Payload power switch |
 
-## `Telemetry` (id 4, 394 bytes)
+## `Telemetry` (id 4, 442 bytes)
 
 What the flight software believes, and where each belief came from.
 
@@ -411,13 +424,15 @@ What the flight software believes, and where each belief came from.
 | 287 | `q_ref` | f64[4] | - | Guidance reference attitude, body to ECI, [x y z w] |
 | 319 | `omega_ref` | f64[3] | rad/s | Guidance reference rate, reference axes (body axes once the reference is tracked) |
 | 343 | `pointing_error` | f64 | rad | Angle between the estimated attitude and the reference |
-| 351 | `star_sun_margin` | f64 | rad | Predicted Sun angle from the star-tracker boresight minus its keep-out |
-| 359 | `star_earth_margin` | f64 | rad | Predicted Earth-limb angle from the star-tracker boresight minus its keep-out |
-| 367 | `payload_on` | bool | - | Payload powered |
-| 368 | `unit_failed` | bool[UNITS] | - | Unit isolated by FDIR, indexed by Unit |
-| 379 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
-| 380 | `cmd_last_status` | CommandStatus | - | What happened to it |
-| 381 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
-| 382 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
-| 386 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
-| 390 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |
+| 351 | `tau_int` | f64[3] | N·m | Wheel pointing: integral torque this step, body axes (zero for other laws) |
+| 375 | `tau_ff` | f64[3] | N·m | Wheel pointing: disturbance feedforward torque this step, body axes |
+| 399 | `star_sun_margin` | f64 | rad | Predicted Sun angle from the star-tracker boresight minus its keep-out |
+| 407 | `star_earth_margin` | f64 | rad | Predicted Earth-limb angle from the star-tracker boresight minus its keep-out |
+| 415 | `payload_on` | bool | - | Payload powered |
+| 416 | `unit_failed` | bool[UNITS] | - | Unit isolated by FDIR, indexed by Unit |
+| 427 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
+| 428 | `cmd_last_status` | CommandStatus | - | What happened to it |
+| 429 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
+| 430 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
+| 434 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
+| 438 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |

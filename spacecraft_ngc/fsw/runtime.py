@@ -6,7 +6,8 @@ from typing import Callable, Protocol
 import numpy as np
 
 from ..control.laws import ControlInputs
-from . import allocation
+from ..control.pointing import PointingController
+from . import allocation, calibration
 from .messages import ActuatorCommand, GroundCommand, SensorFrame, Telemetry
 
 
@@ -49,14 +50,17 @@ class PythonFsw:
         self.rod_axes = p.rod_axes[:3 * k].reshape(k, 3)              # k × 3 dipole axes
         self.rod_m_max = p.rod_m_max[:k]
         self.dt = p.dt
+        self.p = p
 
     def step(self, frame: SensorFrame, command: GroundCommand) -> tuple[ActuatorCommand, Telemetry]:
+        frame = SensorFrame.unpack(frame.pack())          # a copy: the caller's frame stays raw
+        calibration.apply(frame, self.p)
         know = self.estimate(frame, self.dt)
         n = frame.n_wheels
         h_body = self.wheel_axes @ frame.wheel_h[:n] if n else np.zeros(3)
         sun = frame.css_s if frame.css_valid else frame.sun_s if frame.sun_valid else None
         cmd = self.control(ControlInputs(know.q, know.omega, know.B_body, h_body, self.dt, command.q_target,
-                                         sun_body=sun))
+                                         sun_body=sun, r_eci=np.asarray(frame.gnss_r, float)))
         cmd.rod_dipole[:len(self.rod_m_max)] = allocation.rod_dipoles(self.rod_axes, self.rod_m_max, cmd.dipole)
         cmd.wheel_motor_torque[:n] = allocation.wheel_motor_torques(self.wheel_axes, self.wheel_healthy,
                                                                      cmd.wheel_torque, self.wheel_tau_max)
@@ -66,6 +70,8 @@ class PythonFsw:
             tlm.bias_est = know.bias
         if know.P is not None:
             tlm.has_cov, tlm.cov = True, know.P[_UPPER]
+        if isinstance(self.control, PointingController):
+            tlm.tau_int, tlm.tau_ff = self.control.tau_int, self.control.tau_ff
         return cmd, tlm
 
 

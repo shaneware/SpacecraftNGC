@@ -67,11 +67,11 @@ public:
               ActuatorCommand& out, Telemetry& tlm);
 
 private:
-    void start_laws();
+    void start_laws(bool keep_pointing = false);
     void event(FswEvent kind, std::uint8_t arg = 0, std::uint8_t detail = 0);
     void report(std::uint8_t seq, CommandStatus status);
     void set_adcs(AdcsMode mode, Reason reason, const Knowledge& k);
-    void enter(const Knowledge& k);
+    void enter(const Knowledge& k, bool keep_pointing = false);   // default argument: in the declaration only
     void set_system(SystemMode mode, Reason reason);
     void enter_safe(Reason reason, const Knowledge& k, double rate);
     bool wheels_ok() const;
@@ -107,7 +107,7 @@ private:
     double b_prev_t_{0.0};
     double low_rate_time_{0.0}, no_attitude_time_{0.0};
     bool power_hold_{false};
-    Vec3 site_{Vec3::Zero()};               // TARGET: latitude, longitude (rad), altitude (m)
+    double roll_{0.0};                      // TARGET: the strip's roll from nadir (rad)
     double t_start_{0.0}, t_end_{0.0}, track_sign_{1.0}, cal_end_{0.0};
     Quat q_inertial_{identity_quat()};
     bool payload_on_{false};

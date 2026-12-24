@@ -522,6 +522,22 @@ from .operations_quizzes import OPERATIONS_QUIZZES  # noqa: E402
 
 QUIZZES.update(OPERATIONS_QUIZZES)
 
+from .control_quizzes import CONTROL_QUIZZES  # noqa: E402
+
+QUIZZES.update(CONTROL_QUIZZES)
+
+from .imaging_quizzes import IMAGING_QUIZZES  # noqa: E402
+
+QUIZZES.update(IMAGING_QUIZZES)
+
+from .campaign_quizzes import CAMPAIGN_QUIZZES  # noqa: E402
+
+QUIZZES.update(CAMPAIGN_QUIZZES)
+
+from .design_quizzes import DESIGN_QUIZZES  # noqa: E402
+
+QUIZZES.update(DESIGN_QUIZZES)
+
 
 def get_quiz_for_topic(topic_key: str) -> list[dict]:
     """Return list of quiz question dicts for the given topic."""

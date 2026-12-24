@@ -72,6 +72,7 @@ add_library(ngc_fsw_lib STATIC
     src/mekf.cpp
     src/estimators.cpp
     src/control_laws.cpp
+    src/pointing.cpp
     src/allocation.cpp
     src/guidance.cpp
     src/commands.cpp

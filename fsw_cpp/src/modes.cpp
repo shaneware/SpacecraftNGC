@@ -55,7 +55,7 @@ void ModeManager::init(const FswParams& p, const OnboardField& field) {
     b_prev_t_ = 0.0;
     low_rate_time_ = no_attitude_time_ = 0.0;
     power_hold_ = false;
-    site_.setZero();
+    roll_ = 0.0;
     t_start_ = t_end_ = cal_end_ = 0.0;
     track_sign_ = 1.0;
     q_inertial_ = identity_quat();
@@ -67,7 +67,7 @@ void ModeManager::init(const FswParams& p, const OnboardField& field) {
     start_laws();
 }
 
-void ModeManager::start_laws() {
+void ModeManager::start_laws(bool keep_pointing) {
     // One controller per mode, each with that mode's gains.  Reconfiguring all four on
     // every mode change resets their state (B-dot's last sample, the maneuver clock), as
     // the Python flight software does by starting fresh laws.
@@ -87,17 +87,16 @@ void ModeManager::start_laws() {
     c.spin_axis = layout_.array;
     sun_safe_.configure(c, I_);
 
-    c = LawConfig{};
-    c.law = ControlLawKind::PD_WHEELS;
-    c.kp = p.pt_kp;
-    c.kd = p.pt_kd;
-    c.gain = p.pt_dump;
-    c.m_max = p.pt_m_max;
-    c.rate = p.pt_rate;
-    pointing_.configure(c, I_);
+    if (!keep_pointing) {   // configure() clears the integral; a pointing-to-pointing change keeps it
+        c = LawConfig{};
+        c.law = ControlLawKind::WHEEL_POINTING;
+        c.wp = gains_from_params(p);   // PD, PID or LQR: the ground chose, the code is the same
+        pointing_.configure(c, I_);
+    }
 
     c = LawConfig{};
     c.law = ControlLawKind::CAL_MANEUVER;
+    c.kp = p.cal_kp;
     c.kd = p.cal_kd;
     c.rate = p.cal_rate;
     c.period = p.cal_period;
@@ -120,15 +119,19 @@ void ModeManager::report(std::uint8_t seq, CommandStatus status) {
 
 void ModeManager::set_adcs(AdcsMode mode, Reason reason, const Knowledge& k) {
     if (mode == adcs_) return;
+    const bool keep = pointing_mode(adcs_) && pointing_mode(mode);
     adcs_ = mode;
     event(FswEvent::ADCS_MODE, as_byte(mode), as_byte(reason));
-    enter(k);
+    enter(k, keep);
 }
 
-void ModeManager::enter(const Knowledge& k) {
+// Bumpless transfer: between two pointing modes the pointing controller keeps its
+// integral, the torque that balances the disturbances.  A slew does not change that
+// torque much; restarting from zero would cost a minute of pointing error.
+void ModeManager::enter(const Knowledge& k, bool keep_pointing) {
     low_rate_time_ = 0.0;
     no_attitude_time_ = 0.0;
-    start_laws();
+    start_laws(keep_pointing);
     slew_.reset(k.q, k.omega);   // the reference starts where the spacecraft is: no jump
 }
 
@@ -163,12 +166,14 @@ double ModeManager::rate(const Knowledge& k) const {
     return rate_vec_.norm();
 }
 
-Quat ModeManager::target(AdcsMode mode, double t, const Vec3& r, const Vec3& v, const Vec3& sun) const {
+// The time is unused since TARGET flies a strip (a fixed roll) instead of tracking a site.
+// Leaving the parameter unnamed tells the compiler, and the reader, that this is on purpose.
+Quat ModeManager::target(AdcsMode mode, double /*t*/, const Vec3& r, const Vec3& v, const Vec3& sun) const {
     switch (mode) {
         case AdcsMode::SUN_POINT: return sun_point(layout_, r, sun);
         case AdcsMode::NADIR: return nadir(layout_, r, sun);
         case AdcsMode::TARGET:
-            return ground_target(layout_, r, v, site_eci(site_(0), site_(1), site_(2), t, p_->epoch_jd), track_sign_);
+            return strip(layout_, r, v, roll_, track_sign_);
         default: return q_inertial_;   // INERTIAL; other modes have no target
     }
 }
@@ -229,7 +234,9 @@ CommandStatus ModeManager::execute(const StoredCommand& c, double t, const Senso
             Vec3 r_mid = v3(f.gnss_r), v_mid = v3(f.gnss_v);
             predict(r_mid, v_mid, t_mid - t);
             const Vec3 site = site_eci(lat, lon, alt, t_mid, p.epoch_jd);
-            if (angle_between(-r_mid, site - r_mid) > p.max_off_nadir) return CommandStatus::SKIPPED_OUT_OF_REACH;
+            const double roll = strip_roll(r_mid, v_mid, site);
+            // The imaging off-nadir angle sets the ground sample distance (MIS-001).
+            if (std::abs(roll) > p.max_off_nadir) return CommandStatus::SKIPPED_OUT_OF_REACH;
             // Yaw 0° or 180° about the boresight: either images the same strip; take the one
             // that puts the array closer to the Sun.
             const Vec3 sun = sun_vector_eci(t_mid, p.epoch_jd);
@@ -237,7 +244,7 @@ CommandStatus ModeManager::execute(const StoredCommand& c, double t, const Senso
             double best_lit = 0.0, best_sign = 1.0;
             bool have = false;
             for (const double sign : {1.0, -1.0}) {
-                const Quat q = ground_target(layout_, r_mid, v_mid, site, sign);
+                const Quat q = strip(layout_, r_mid, v_mid, roll, sign);
                 const double lit = quat_rotate(q, layout_.array).dot(sun);
                 if (!have || lit > best_lit) {
                     best = q;
@@ -247,7 +254,7 @@ CommandStatus ModeManager::execute(const StoredCommand& c, double t, const Senso
                 }
             }
             if (keep_out_margins(layout_, best, r_mid, sun).min() < 0.0) return CommandStatus::SKIPPED_KEEP_OUT;
-            site_ = Vec3(lat, lon, alt);
+            roll_ = roll;
             t_start_ = t_start;
             t_end_ = t_start + dur;
             track_sign_ = best_sign;
@@ -420,6 +427,8 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     ControlInputs in{k.q, k.omega, B, h_body, dt, k.q};
     in.has_sun = has_sun;
     in.sun = sun_body;
+    in.has_r = true;
+    in.r = r;
     switch (adcs_) {
         case AdcsMode::DETUMBLE:
             u = detumble_.step(in);
@@ -488,6 +497,8 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     store(ref.q, tlm.q_ref);
     store(ref.omega, tlm.omega_ref);
     tlm.pointing_error = pointing_error_;
+    store(u.tau_int, tlm.tau_int);   // zero unless the pointing law ran this step
+    store(u.tau_ff, tlm.tau_ff);
     tlm.star_sun_margin = margins.star_sun;
     tlm.star_earth_margin = margins.star_earth;
     tlm.payload_on = payload_on_;

@@ -24,8 +24,10 @@ import numpy as np
 from ..fsw.messages import ActuatorCommand
 from ..params import param
 from ..utils.quaternions import quat_conj, quat_mult, quat_normalize, quat_rotate_inv
+from . import design
 from .bdot import BdotController
 from .pd_controller import PDController
+from .pointing import PointingController
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class ControlInputs:
     omega_ref: np.ndarray = None      # reference rate, reference axes (rad/s); None = 0
     omega_dot_ref: np.ndarray = None  # reference acceleration, reference axes (rad/s²); None = 0
     sun_body: np.ndarray = None       # Sun direction, body axes, from the sun sensors; None = not seen
+    r_eci: np.ndarray = None          # spacecraft position, ECI (m), from navigation; None = unknown
 
 
 ControlStep = Callable[[ControlInputs], ActuatorCommand]
@@ -209,6 +212,105 @@ class PDWheels(ControlLaw):
 
 
 @dataclass(frozen=True)
+class WheelPointing(ControlLaw):
+    """
+    Base of the laws that run the flight software's gain-matrix controller
+    (control/pointing.py).  Subclasses differ only in how the ground designs
+    Kp, Ki and Kd (control/design.py); the flight code is the same.
+    """
+    k_dump: float = param(5e-4, 'Momentum dump gain (1/s)')
+    m_max: float = param(0.2, 'Dump m_max (A·m²)')
+    max_slew_deg_s: float = param(0.5, 'Max slew rate (°/s)',
+                                  hint='  ← keep below the star tracker rate limit')
+    i_zone_deg: float = param(1.0, 'Integrate errors below (°)', hint='  ← anti-windup: larger errors are not summed')
+    i_max_Nm: float = param(1e-4, 'Integral torque limit (N·m)', hint='  ← ~50× the RefSat-6 disturbance')
+    ff_gravity: bool = param(False, 'Feedforward: gravity gradient')
+    ff_dipole: bool = param(False, 'Feedforward: residual dipole')
+    dipole_est_Am2: tuple = param((0.0, 0.0, 0.0), 'Residual dipole estimate (A·m²)',
+                                  hint='  ← from a ground magnetic test; used by the feedforward')
+
+    def matrices(self, I: np.ndarray, dt: float):
+        """(Kp, Ki, Kd) for this inertia and flight-software step."""
+        raise NotImplementedError
+
+    def gains(self, cfg) -> design.PointingGains:
+        """The ground design for this run: what the parameter table uplinks."""
+        I = np.asarray(cfg.spacecraft.I, float)
+        Kp, Ki, Kd = self.matrices(I, cfg.steps()[0])
+        tau_sat = min((w.tau_max for w in cfg.wheels.wheels), default=np.inf)
+        return design.PointingGains(Kp, Ki, Kd, design.rate_limit(Kd, np.radians(self.max_slew_deg_s)),
+                                    np.radians(self.i_zone_deg), self.i_max_Nm, float(tau_sat),
+                                    self.k_dump, self.m_max, self.ff_gravity, self.ff_dipole,
+                                    np.asarray(self.dipole_est_Am2, float))
+
+    def start(self, cfg) -> ControlStep:
+        return PointingController(self.gains(cfg), cfg.spacecraft.I)
+
+
+@dataclass(frozen=True)
+class PIDWheels(WheelPointing):
+    """
+    PID by pole placement: the closed loop gets a damped pair at ωn (damping ζ)
+    and a real pole at p = ratio·ωn for the integral (control/design.pid_gains).
+
+      Kd = I (2ζωn + p),   Kp = I (ωn² + 2ζωn p),   Ki = I ωn² p
+
+    ωn sets how fast errors decay (about 4/(ζωn) seconds to 2%); p sets how fast
+    the integral learns a constant disturbance.  Keep p well below ωn, or the
+    integral's phase lag erodes the stability margin.
+    """
+    key = 'pid_wheels'
+    label = 'PID Pointing (reaction wheels)'
+    topic = 'pid_control'
+
+    # Defaults from the Phase 5 gain trade (analysis/gain_design.py): the most accurate design
+    # within 90% of the RPE and smear-rate limits, pooled over noise draws.
+    wn_rad_s: float = param(0.11, 'Bandwidth ωn (rad/s)', hint='  ← keep ωn·dt well below 1')
+    zeta: float = param(0.5, 'Damping ratio ζ')
+    int_ratio: float = param(0.25, 'Integral pole p / ωn', hint='  ← 0 gives PD')
+
+    def matrices(self, I, dt):
+        return design.pid_gains(I, self.wn_rad_s, self.zeta, self.int_ratio)
+
+
+@dataclass(frozen=True)
+class PDGainWheels(WheelPointing):
+    """The Phase 1 PD gains (τ = −kp·q_vec − kd·ω) run through the gain-matrix controller.
+    The mode manager's 'PD' choice; not listed in the GUI, where PDWheels is the PD law."""
+    key = 'pd_gain_wheels'
+    label = 'PD (gain matrices)'
+    topic = 'reaction_wheels'
+
+    kp: float = param(2e-3, 'PD Kp (N·m, on q_vec)')
+    kd: float = param(1.2e-2, 'PD Kd (N·m·s)')
+
+    def matrices(self, I, dt):
+        return design.pd_gains(self.kp, self.kd)
+
+
+@dataclass(frozen=True)
+class LQRWheels(WheelPointing):
+    """
+    Linear-quadratic regulator: the ground solves the discrete Riccati equation at
+    the flight-software step for gains that minimize Σ xᵀQx + uᵀRu, x = [∫e, e, ω].
+    Bryson's rule: each weight is 1/(largest acceptable value)².  Tighter angle →
+    stiffer loop; cheaper torque → stiffer loop; the gains follow from the priorities.
+    """
+    key = 'lqr_wheels'
+    label = 'LQR Pointing (reaction wheels)'
+    topic = 'lqr_control'
+
+    angle_max_deg: float = param(0.1, 'Acceptable attitude error (°)')
+    rate_max_deg_s: float = param(0.02, 'Acceptable rate error (°/s)')
+    int_max_deg_s: float = param(3.0, 'Acceptable error integral (°·s)')
+    torque_max_Nm: float = param(3e-6, 'Acceptable torque (N·m)', hint='  ← about the disturbance torque')
+
+    def matrices(self, I, dt):
+        return design.lqr_gains(I, dt, np.radians(self.angle_max_deg), np.radians(self.rate_max_deg_s),
+                                np.radians(self.int_max_deg_s), self.torque_max_Nm)
+
+
+@dataclass(frozen=True)
 class CalibrationManeuver(ControlLaw):
     """
     Sinusoidal body rates about all three axes, driven by the reaction wheels:
@@ -222,7 +324,16 @@ class CalibrationManeuver(ControlLaw):
     tracker changes its rates over tens of minutes: too slow.  The rods stay
     off, so the magnetometer sees only Earth's field.
 
-    Wheel torque: τ = I ω̇_cmd − Kd (ω − ω_cmd) + ω × (Iω + h).
+    The maneuver is an attitude profile, not only a rate profile.  The reference
+    q_ref starts at the attitude estimate of the first step and is integrated from
+    ω_cmd on board; the law tracks it:
+
+        τ = I ω̇_cmd − Kd (ω − ω_cmd) − Kp e + ω × (Iω + h),   e = 2·vec(q_ref⁻¹ ⊗ q)
+
+    Tracking rate alone lets the attitude drift with every rate error (an uncalibrated
+    gyro's bias and scale factor), so where the star tracker looks, and how long Earth
+    and Sun block it, would differ from pass to pass.  The attitude term makes the
+    pass the same each time it is flown, so it can be planned against the keep-out cones.
     """
     key = 'cal_maneuver'
     label = 'Calibration maneuver (reaction wheels)'
@@ -232,21 +343,33 @@ class CalibrationManeuver(ControlLaw):
                               hint='  ← peak |ω| = √3 × this: keep below the star tracker limit')
     period_s: float = param(120.0, 'Base period (s)')
     kd: float = param(1.2e-2, 'Rate-tracking Kd (N·m·s)')
+    kp: float = param(1e-3, 'Attitude-tracking Kp (N·m/rad)', hint='  ← 0: rates only, the attitude drifts')
 
     def start(self, cfg) -> ControlStep:
         I = cfg.spacecraft.I
         A = np.radians(self.rate_deg_s)
         w_freq = 2 * np.pi / (self.period_s * np.array([1.0, 1.37, 1.81]))
         phase = np.array([0.0, 1.0, 2.0])
-        clock = [0.0]
+        state = {'t': 0.0, 'q_ref': None}
 
         def step(inputs: ControlInputs) -> ActuatorCommand:
-            t = clock[0]
-            clock[0] += inputs.dt
+            t = state['t']
+            state['t'] += inputs.dt
+            if state['q_ref'] is None:
+                state['q_ref'] = np.asarray(inputs.q, float).copy()
+            q_ref = state['q_ref']
             w_cmd = A * np.sin(w_freq * t + phase)
             w_dot_cmd = A * w_freq * np.cos(w_freq * t + phase)
             w, h = inputs.omega, inputs.h_wheels_body
-            tau = I @ w_dot_cmd - self.kd * (w - w_cmd) + np.cross(w, I @ w + h)
+            dq = quat_mult(quat_conj(q_ref), inputs.q)
+            e = 2.0 * (dq[:3] if dq[3] >= 0 else -dq[:3])
+            tau = I @ w_dot_cmd - self.kd * (w - w_cmd) - self.kp * e + np.cross(w, I @ w + h)
+            # advance the reference by the commanded rotation over this step: each axis's
+            # exact integral of A·sin(f t + φ), applied as one small rotation
+            rot = A / w_freq * (np.cos(w_freq * t + phase) - np.cos(w_freq * (t + inputs.dt) + phase))
+            n = np.linalg.norm(rot)
+            if n > 0:
+                state['q_ref'] = quat_normalize(quat_mult(q_ref, np.r_[np.sin(n / 2) * rot / n, np.cos(n / 2)]))
             return ActuatorCommand(dipole=np.zeros(3), wheel_torque=tau)
         return step
 
@@ -313,4 +436,5 @@ def sun_safe_step(A, gain, kp, spin, m_max) -> ControlStep:
 
 
 CONTROL_LAWS: tuple[type[ControlLaw], ...] = (FreeTumble, BdotDetumble, GyroRateDamping,
-                                               PDPointing, PDWheels, CalibrationManeuver, SunSafeSpin)
+                                               PDPointing, PDWheels, PIDWheels, LQRWheels,
+                                               CalibrationManeuver, SunSafeSpin)

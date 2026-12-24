@@ -28,6 +28,8 @@ Results are logged every output step (a multiple of the control step).  A ground
 segment may end the run early (mission phases complete); the logs then stop there.
 """
 
+import zlib
+
 import numpy as np
 from scipy.integrate import solve_ivp
 from dataclasses import dataclass, field
@@ -81,6 +83,7 @@ class SimConfig:
     duration_s:  float = 5400.0    # one orbit (~90 min)
     dt_out:      float = 2.0       # output (plot) time step (seconds)
     fidelity:    Fidelity = field(default_factory=lambda: FIDELITIES['Standard'])
+    fsw_rate_hz: float = None      # flight-software rate; None = the fidelity's step
 
     # Flight software
     control:   ControlLaw = field(default_factory=BdotDetumble)
@@ -95,6 +98,11 @@ class SimConfig:
     payload:   Payload = None
     faults:    tuple = ()          # faults.Fault instances; only enabled ones apply
 
+    # The flight unit and what the ground knows about it
+    hardware_seed: int = None      # one physical spacecraft: its fixed sensor errors are the same every run;
+                                   # None: each run draws a new unit
+    calibration: object = None     # fsw.calibration.SensorCalibration uploaded to the FSW; None: uncorrected
+
     # Environment: disturbance torques acting on the bus (physics/disturbances.py)
     disturbances: tuple = DISTURBANCE_KEYS
 
@@ -106,7 +114,9 @@ class SimConfig:
 
     def steps(self) -> tuple[float, int]:
         """(control step, control steps per output step)."""
-        control_dt = self.fidelity.control_dt_s
+        if self.fsw_rate_hz is not None and not self.fsw_rate_hz > 0:
+            raise ValueError(f'flight-software rate must be positive, not {self.fsw_rate_hz} Hz')
+        control_dt = 1.0 / self.fsw_rate_hz if self.fsw_rate_hz else self.fidelity.control_dt_s
         per_out = max(1, int(round(self.dt_out / control_dt)))
         return control_dt, per_out
 
@@ -161,6 +171,7 @@ class SimResult:
     unavailable_reasons: dict = field(default_factory=dict)   # sensor name -> {reason: count}
     sensor_kinds: dict = field(default_factory=dict)          # sensor name -> kind ('imu', ...)
     sensor_errors: dict = field(default_factory=dict)         # sensor name -> this run's fixed errors (truth)
+    hardware_seed: int = None                                  # the flight unit flown (SimConfig.hardware_seed)
 
     # Power, modes, operations
     soc_hist:        np.ndarray = field(default_factory=lambda: np.zeros(0))   # battery state of charge
@@ -211,6 +222,14 @@ class SimResult:
 # Main simulation runner
 # ---------------------------------------------------------------------------
 
+def hardware_stream(seed, sensor) -> np.random.Generator | None:
+    """The random stream of one sensor unit's fixed errors: from the spacecraft's hardware
+    seed and the sensor's name, so it does not depend on which other sensors are enabled."""
+    if seed is None:
+        return None
+    return np.random.default_rng([int(seed), zlib.crc32(sensor.name.encode())])
+
+
 def run_simulation(cfg: SimConfig,
                    progress_callback: Callable[[float], None] = None,
                    rng: np.random.Generator = None,
@@ -234,7 +253,8 @@ def run_simulation(cfg: SimConfig,
     state = np.concatenate([r0, v0, quat_normalize(cfg.q0.copy()), cfg.omega0.copy(), h0])
 
     sensors = [s for s in cfg.sensors if s.enabled]
-    runs = [s.start(child, fid.full_sensor_errors) for s, child in zip(sensors, rng.spawn(len(sensors)))]
+    runs = [s.start(child, fid.full_sensor_errors, hardware_stream(cfg.hardware_seed, s))
+            for s, child in zip(sensors, rng.spawn(len(sensors)))]
     primary = {}                                       # first enabled sensor of each kind feeds the frame
     for s, run in zip(sensors, runs):
         primary.setdefault(s.kind, run)
@@ -449,9 +469,17 @@ class _Log:
                 self.sensor_hist[f'{s.name}.{key}'] = np.full((n, len(val)), np.nan)
         self.last = {s.name: None for s in sensors}
         self.reasons = {s.name: {} for s in sensors}
+        # Gyro telemetry as flight units send it: the rate averaged over each telemetry frame (a
+        # delta angle / Δt), modelled here in the logger.  One sample per frame would throw away the
+        # rest, and would not cover the same interval as two star-tracker attitudes a frame apart.
+        self._gyro_sum = {s.name: [np.zeros(3), 0] for s in sensors if s.kind == 'imu'}
 
     def reading(self, name, reading):
         self.last[name] = reading
+        acc = self._gyro_sum.get(name)
+        if acc is not None and reading.valid:
+            acc[0] = acc[0] + reading.values['omega']
+            acc[1] += 1
         if not reading.valid:
             self.reasons[name][reading.reason] = self.reasons[name].get(reading.reason, 0) + 1
 
@@ -506,6 +534,13 @@ class _Log:
                     self.sensor_hist[key][i] = val
             for key, val in run.truth_channels().items():
                 self.sensor_hist[f'{s.name}.{key}'][i] = val
+        for name, acc in self._gyro_sum.items():
+            key = f'{name}.omega_mean'
+            if key not in self.sensor_hist:
+                self.sensor_hist[key] = np.full((self.n, 3), np.nan)
+            if acc[1]:
+                self.sensor_hist[key][i] = acc[0] / acc[1]
+            acc[0], acc[1] = np.zeros(3), 0
 
     def result(self, t, cfg, control_dt, n, ground) -> SimResult:
         if n < self.n:                                     # stopped early: keep the logged rows
@@ -532,6 +567,7 @@ class _Log:
             bias_est_hist=self.bias_est, cov_hist=self.cov, nis_hist=self.nis, nis_dof_hist=self.nis_dof,
             sensor_kinds={s.name: s.kind for s in self.sensors},
             sensor_errors={s.name: run.constant_errors() for s, run in zip(self.sensors, self.runs)},
+            hardware_seed=cfg.hardware_seed,
             disturbance_hist=self.dist,
             sensor_hist=self.sensor_hist, unavailable_reasons=self.reasons,
             settling_time_s=None if cfg.modes is not None else cfg.control.settling_time(t, self.omega, self.angle),

@@ -35,7 +35,7 @@ TOLERANCE = 1e-9
 
 _REAL = {'ActuatorCommand': ('dipole', 'wheel_torque', 'rod_dipole', 'wheel_motor_torque'),
          'Telemetry': ('omega_est', 'B_est', 'bias_est', 'cov', 'nis', 'omega_ref', 'pointing_error',
-                       'star_sun_margin', 'star_earth_margin')}
+                       'star_sun_margin', 'star_earth_margin', 'tau_int', 'tau_ff')}
 _EXACT = {'ActuatorCommand': ('payload_on',),
           'Telemetry': ('q_source', 'omega_source', 'B_source', 'has_cov', 'nis_dof', 'system_mode', 'adcs_mode',
                         'payload_on', 'unit_failed', 'cmd_last_seq', 'cmd_last_status', 'queue_depth',
@@ -158,9 +158,10 @@ def cases():
     2400 s: the first fix from Sun + field, eclipse entry (field only), star-tracker
     fixes, and eclipse exit.  So every measurement update and knowledge source runs.
     """
-    from ..control.laws import (BdotDetumble, CalibrationManeuver, FreeTumble, GyroRateDamping, PDPointing,
-                                PDWheels, SunSafeSpin)
+    from ..control.laws import (BdotDetumble, CalibrationManeuver, FreeTumble, GyroRateDamping, LQRWheels,
+                                PDPointing, PDWheels, PIDWheels, SunSafeSpin)
     from ..estimation import MekfEstimator, PerfectKnowledge, RateFromGyro
+    from .calibration import SensorCalibration
     from ..mission import REFERENCE_MISSION
     from ..physics.reaction_wheel import WheelAssembly, default_wheels
     from ..verification import reference_config
@@ -182,6 +183,23 @@ def cases():
         ('PD wheels, MEKF on star tracker only (waits for a fix, then an outage)',
          reference_config(control=PDWheels(), estimator=MekfEstimator(use_sun_sensor=False, use_magnetometer=False),
                           **{**wheels, 'duration_s': 3300.0})),
+        ('PID wheels, MEKF', reference_config(control=PIDWheels(), estimator=MekfEstimator(), **wheels)),
+        # Corrections of the size a calibration pass finds (ADCS-011/012), on a fixed unit: both
+        # sides must apply T (B − b) and C ω to every reading before the filter sees it.
+        ('PID wheels, MEKF, uploaded calibration on hardware unit 7',
+         reference_config(control=PIDWheels(), estimator=MekfEstimator(), hardware_seed=7,
+                          calibration=SensorCalibration(
+                              mag_T=(1.02, 0.004, -0.002, 0.004, 0.985, 0.003, -0.002, 0.003, 1.01),
+                              mag_b=(3e-7, -2e-7, 1.5e-7),
+                              gyro_C=(0.997, 0.0008, -0.0004, -0.0006, 1.004, 0.0002, 0.0003, -0.0001, 0.999),
+                              source='back-to-back test'), **wheels)),
+        # Feedforward on, and anti-windup limits tight enough that the zone (~1,650 steps) and the
+        # cap (~500 steps) both act.  The saturation pause needs torques the rate cap never allows
+        # here; tests/test_modes.py and test_control_laws.cpp cover it.
+        ('LQR wheels with feedforward and tight anti-windup, MEKF',
+         reference_config(control=LQRWheels(ff_gravity=True, ff_dipole=True, dipole_est_Am2=(0.03, -0.02, 0.04),
+                                            i_zone_deg=0.02, i_max_Nm=1e-7),
+                          estimator=MekfEstimator(), **wheels)),
         ('Calibration maneuver, MEKF',
          reference_config(control=CalibrationManeuver(), estimator=MekfEstimator(), **wheels)),
         ('Sun-safe spin, rate from gyro', reference_config(control=SunSafeSpin(), **tumble)),
@@ -233,6 +251,9 @@ def mode_cases():
         ('Modes: stuck magnetometer, then a seized wheel (safe mode, spin-down)',
          case(4, 900.0, faults=(fault('mag_stuck', start_s=100.0), fault('wheel_failure', start_s=400.0)))),
         ('Modes: gyro failure', case(4, 300.0, faults=(fault('gyro_failure', start_s=100.0),))),
+        ('Modes: LQR pointing with feedforward, slews',
+         case(4, 600.0, imaging[:2], modes=replace(nominal.modes, pointing_law='LQR', pt_ff_gravity=True,
+                                                   pt_ff_dipole=True, pt_dipole_est_Am2=(0.03, -0.02, 0.04)))),
         ('Modes: star-tracker loss while imaging',
          case(4, 1000.0, imaging[2:3], faults=(fault('star_tracker_loss', start_s=560.0),),
               modes=replace(nominal.modes, fdir_star_time_s=20.0))),

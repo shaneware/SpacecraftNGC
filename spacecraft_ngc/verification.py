@@ -95,22 +95,31 @@ def check_detumble() -> CheckResult:
 
 def _hold(estimator, **kw):
     """One orbit holding the epoch attitude with wheels, on the original reference spacecraft."""
-    cfg = reference_config(control=PDWheels(**kw.pop('law', {})), estimator=estimator,
+    control = kw.pop('control', None) or PDWheels(**kw.pop('law', {}))
+    cfg = reference_config(control=control, estimator=estimator,
                            wheels=WheelAssembly(default_wheels()), omega0=np.zeros(3),
                            duration_s=kw.pop('duration_s', orbit_period_s()), dt_out=kw.pop('dt_out', 5.0), **kw)
     return cfg, _run(cfg)
 
 
 def check_pointing_hold() -> CheckResult:
-    """ADCS-002 (preliminary): control error alone, with perfect knowledge and every disturbance."""
-    cfg, r = _hold(PerfectKnowledge())
+    """
+    ADCS-002 (preliminary): control error alone, with perfect knowledge and every
+    disturbance, flying the mode manager's pointing law (PID by default since Phase 5).
+    The PD run alongside shows what the integral removed.
+    """
+    from .fsw.modes import ModeConfig
+    law = ModeConfig().pointing()
+    cfg, r = _hold(PerfectKnowledge(), control=law)
     err = _three_sigma(r.angle_error_hist)
+    pd_cfg, pd = _hold(PerfectKnowledge())
+    pd_err = _three_sigma(pd.angle_error_hist)
     tau = np.sqrt(np.mean(sum(np.linalg.norm(v, axis=1) ** 2 for v in r.disturbance_hist.values())))
-    predicted = np.degrees(2 * tau / cfg.control.kp)
-    return CheckResult(err <= 0.1, f'{err:.3f}° (3σ control error)',
-                       f'PD leaves a steady error ≈ 2τ/Kp = {predicted:.2f}° against the disturbance torque '
-                       f'(RMS {tau:.1e} N·m, mostly residual dipole).  Fix with integral action or '
-                       'disturbance feedforward (Phase 5); knowledge error adds to this.')
+    return CheckResult(err <= 0.1, f'{err:.3f}° (3σ control error, {law.label})',
+                       f'PD on the same run: {pd_err:.3f}°, the steady error ≈ 2τ/Kp = '
+                       f'{np.degrees(2 * tau / pd_cfg.control.kp):.2f}° that a spring leaves against the '
+                       f'disturbance torque (RMS {tau:.1e} N·m, mostly residual dipole).  The integral '
+                       'supplies that torque itself; knowledge error adds to what remains.')
 
 
 @lru_cache(maxsize=1)
@@ -132,51 +141,120 @@ def check_knowledge_hold() -> CheckResult:
                        f'update from {share}.  Unavailable: {blind or "none"}.')
 
 
-def check_mekf_consistency() -> CheckResult:
-    """SIM-003: the MEKF's attitude NEES averages its 3 degrees of freedom (within a factor of 2)."""
-    cfg, r = _mekf_hold()
-    c = consistency(r)
-    ratio = c.mean_attitude / 3.0
-    return CheckResult(0.5 <= ratio <= 2.0, f'mean NEES {c.mean_attitude:.2f} for 3 dof ({ratio:.2f}×)',
-                       f'{c.verdict()}; {c.in_band * 100:.0f}% of samples inside the 95% χ² band; '
-                       f'NIS {c.nis_per_dof:.2f} per dof.  One run: Monte Carlo NEES arrives with Phase 5.')
+NEES_RUNS = 20
 
 
 @lru_cache(maxsize=1)
-def _calibration_pass():
-    """The calibration scenario on the reference spacecraft; fit on the first 60%, grade on the rest."""
+def _nees_ensemble():
+    """NEES_RUNS runs of the nadir hold with independent noise, in parallel: their ensemble NEES."""
+    from .analysis.campaign import child_seeds, run_parallel, simulate
+    from .analysis.monte_carlo import MCResult
+    cfg = _modes_config(4, orbit_period_s())
+    return MCResult(run_parallel(simulate, [(cfg, s) for s in child_seeds(3, NEES_RUNS)])).ensemble_nees()
+
+
+def check_mekf_consistency() -> CheckResult:
+    """
+    SIM-003: over NEES_RUNS runs of the nadir hold with independent noise, the ensemble-average
+    attitude NEES is within a factor of 2 of its 3 degrees of freedom.  One run's NEES samples
+    are correlated in time; independent runs are not, so the ensemble gives a sharp χ² band.
+    """
+    e = _nees_ensemble()
+    ratio = e.mean / 3.0
+    one = consistency(_mekf_hold()[1])
+    return CheckResult(0.5 <= ratio <= 2.0,
+                       f'ensemble NEES {e.mean:.2f} for 3 dof ({ratio:.2f}×), {e.in_band * 100:.0f}% in band',
+                       f'{e.n_runs} runs; at each sample the mean NEES of the runs is tested against '
+                       f'χ²(3N)/N, 95% band {e.lo[-1]:.2f} to {e.hi[-1]:.2f}.  A consistent filter stays inside '
+                       f'about 95% of the time.  One run alone: mean {one.mean_attitude:.2f}, '
+                       f'NIS {one.nis_per_dof:.2f} per dof.')
+
+
+CAL_DRAWS = 8          # noise draws of the calibration pass: each requirement must hold on every one
+
+
+def _calibrate_one(seed) -> dict:
+    """
+    Worker: one calibration pass of unit 7 with the noise from `seed`.  Fit on the first 60%,
+    grade on the rest against truth.  Returns the fits and grades, not the run (it is large).
+    """
     from .ground import downlink
+    from .ground.gyro import calibrate_gyro
+    from .ground.magnetometer import calibrate_magnetometer
     from .scenarios import SCENARIOS
     cfg = SCENARIOS['Calibration pass: maneuver for ground calibration'].to_config(reference_config())
-    r = _run(cfg)
+    r = run_simulation(cfg, rng=np.random.default_rng(seed))
+    d = downlink(r)
     fit = np.arange(len(r.t)) < 0.6 * len(r.t)
-    return r, downlink(r), fit
+    mag, gyro = calibrate_magnetometer(d, mask=fit), calibrate_gyro(d, mask=fit)
+    imu = next(n for n, k in r.sensor_kinds.items() if k == 'imu')
+    K_true = r.sensor_errors[imu]['gyro_K']
+    return dict(unit=r.hardware_seed, mag=mag, gyro=gyro,
+                mag_before=_three_sigma(np.linalg.norm(d.mag_B - r.B_body_hist, axis=1)[~fit] * 1e9),
+                mag_after=_three_sigma(np.linalg.norm(mag.apply(d.mag_B) - r.B_body_hist, axis=1)[~fit] * 1e9),
+                K_before=float(np.abs(K_true - np.eye(3)).max()), K_after=float(np.abs(gyro.K - K_true).max()))
+
+
+@lru_cache(maxsize=1)
+def _calibration_campaign() -> list[dict]:
+    """CAL_DRAWS calibration passes of flight unit 7, in parallel processes."""
+    from .analysis.campaign import child_seeds, run_parallel
+    return run_parallel(_calibrate_one, child_seeds(0, CAL_DRAWS))
 
 
 def check_mag_calibration() -> CheckResult:
     """ADCS-011: magnetometer residual after the two-step ground calibration, on samples it did not see."""
-    from .ground.magnetometer import calibrate_magnetometer
-    r, d, fit = _calibration_pass()
-    cal = calibrate_magnetometer(d, mask=fit)
-    before = np.linalg.norm(d.mag_B - r.B_body_hist, axis=1)[~fit] * 1e9
-    after = np.linalg.norm(cal.apply(d.mag_B) - r.B_body_hist, axis=1)[~fit] * 1e9
-    err, err0 = _three_sigma(after), _three_sigma(before)
-    return CheckResult(err <= 300.0, f'{err:.0f} nT (3σ), from {err0:.0f} nT uncalibrated',
-                       f'ellipsoid fit to |B| from IGRF, then alignment to the star tracker; '
-                       f'{cal.n_samples} samples fitted, graded on the last 40% of the pass')
+    runs = _calibration_campaign()
+    worst = max(runs, key=lambda c: c['mag_after'])
+    return CheckResult(worst['mag_after'] <= 300.0,
+                       f'{worst["mag_after"]:.0f} nT (3σ, worst of {len(runs)}), from {worst["mag_before"]:.0f} nT '
+                       'uncalibrated',
+                       f'ellipsoid fit to |B| from IGRF, then alignment to the star tracker; unit {worst["unit"]}, '
+                       f'{len(runs)} noise draws, each fitted on the first 60% of the pass and graded on the rest; '
+                       f'median {np.median([c["mag_after"] for c in runs]):.0f} nT')
 
 
 def check_gyro_calibration() -> CheckResult:
     """ADCS-012: gyro scale-factor and alignment matrix from the calibration maneuver vs the star tracker."""
-    from .ground.gyro import calibrate_gyro
-    r, d, fit = _calibration_pass()
-    imu = next(n for n, k in r.sensor_kinds.items() if k == 'imu')
-    K_true = r.sensor_errors[imu]['gyro_K']
-    cal = calibrate_gyro(d, mask=fit)
-    err, err0 = np.abs(cal.K - K_true).max(), np.abs(K_true - np.eye(3)).max()
-    return CheckResult(err <= 1e-3, f'{err * 100:.3f}% worst element, from {err0 * 100:.2f}% uncalibrated',
-                       f'{cal.n_pairs} star-tracker rate pairs at {np.degrees(cal.rate_rms):.2f} °/s RMS; '
-                       'the residual is mostly gyro bias drift during the pass')
+    runs = _calibration_campaign()
+    worst = max(runs, key=lambda c: c['K_after'])
+    return CheckResult(worst['K_after'] <= 1e-3,
+                       f'{worst["K_after"] * 100:.3f}% worst element (worst of {len(runs)}), from '
+                       f'{worst["K_before"] * 100:.2f}% uncalibrated',
+                       f'{worst["gyro"].n_pairs} star-tracker rate pairs at {np.degrees(worst["gyro"].rate_rms):.2f} '
+                       f'°/s RMS; median {np.median([c["K_after"] for c in runs]) * 100:.3f}%.  Telemetry carries '
+                       'the gyro averaged over each 2 s frame (20 samples at 10 Hz): the mean of the two end samples '
+                       'reads a 120 s sinusoid (ωΔt)²/12 = 0.09% low, which the fit took for scale factor.  The '
+                       'maneuver tracks an attitude profile, so the star tracker sees the same sky on every pass.')
+
+
+def check_calibration_upload() -> CheckResult:
+    """
+    ADCS-016: upload the fit of calibration pass 1 of flight unit 7, and fly one orbit on the
+    same unit with new noise and no star tracker.  Also flown: no calibration, and the
+    calibration on another unit, to show it belongs to the hardware it was fitted on.
+    """
+    from .consistency import attitude_error_vector
+    from .fsw.calibration import SensorCalibration
+    from .scenarios import SCENARIOS
+    first = _calibration_campaign()[0]
+    unit = first['unit']
+    cal = SensorCalibration.from_fits(first['mag'], first['gyro'], f'calibration pass, unit {unit}')
+    base = SCENARIOS[f'{REFERENCE_MISSION.name}: star-tracker outage on unit 7 (ADCS-016)'].to_config(
+        reference_config())
+
+    def knowledge(cfg) -> float:
+        rr = _run(cfg, seed=2)                                  # new noise: not the calibration pass's
+        e = np.degrees([np.linalg.norm(attitude_error_vector(a, b)) for a, b in zip(rr.q_est_hist, rr.q_hist)])
+        return _three_sigma(np.asarray(e)[rr.t > 0.3 * rr.t[-1]])     # after the filter has converged
+
+    cal_deg = knowledge(replace(base, calibration=cal))
+    raw_deg = knowledge(base)
+    other_deg = knowledge(replace(base, calibration=cal, hardware_seed=unit + 1))
+    return CheckResult(cal_deg <= 2.0, f'{cal_deg:.2f}° (3σ) calibrated; {raw_deg:.1f}° uncalibrated',
+                       f'Sun sensor, magnetometer and gyro on unit {unit}, after the filter converges.  The same '
+                       f'calibration on unit {unit + 1}: {other_deg:.1f}°, worse than none, because a calibration '
+                       'is a property of one unit.')
 
 
 def _peak_fraction(cfg, r) -> tuple[float, int]:
@@ -255,13 +333,18 @@ def check_sim_impulse(duration_s: float = 600.0) -> CheckResult:
 
 def _modes_run(phase: int, duration_s: float, script=(), start=None, **overrides):
     """A run from `phase`'s state; `start` = (q0, ω0) replaces that state (mission_config sets it)."""
+    cfg = _modes_config(phase, duration_s, script, start, **overrides)
+    return cfg, _run(cfg, seed=1)
+
+
+def _modes_config(phase: int, duration_s: float, script=(), start=None, **overrides):
     from .ops.phases import mission_config
     from .ops.segment import ScriptedGround
     cfg = mission_config(flight_config(**overrides), phase, phase)
     cfg = replace(cfg, duration_s=duration_s, ground=ScriptedGround(tuple(script), stations=(), need_contact=False))
     if start is not None:
         cfg = replace(cfg, q0=np.asarray(start[0], float), omega0=np.asarray(start[1], float))
-    return cfg, _run(cfg, seed=1)
+    return cfg
 
 
 def _last_orbit_sun_safe(r) -> tuple[float, float]:
@@ -292,6 +375,33 @@ def check_separation_recovery() -> CheckResult:
                        f'tip-off 5 °/s per axis, no ground contact, {commands} commands; detumble then sun-safe '
                        f'are autonomous.  Last orbit: largest array–Sun angle in sunlight, and net energy; '
                        f'lowest charge {r.soc_hist.min():.0%}.')
+
+
+TIPOFF_RUNS = 19      # random draws; the 8 corners of the rate box are flown as well
+
+
+@lru_cache(maxsize=1)
+def _tipoff_campaign():
+    """Separation recovery, phases 1–2 for 3 orbits: TIPOFF_RUNS random tip-offs and the 8 corners."""
+    from .analysis.tipoff import tipoff_campaign
+    from .ops.phases import mission_config
+    base = replace(mission_config(flight_config(), 1, 2), duration_s=3 * orbit_period_s())
+    return tipoff_campaign(base, TIPOFF_RUNS, seed=0)
+
+
+def check_tipoff_battery() -> CheckResult:
+    """ADCS-017: lowest battery charge over a tip-off Monte Carlo of separation recovery."""
+    from .analysis.tipoff import CORNERS
+    mc, s = _tipoff_campaign()
+    corner = s.soc_min[TIPOFF_RUNS:]
+    ok = s.tripped == 0 and s.recovered == s.n
+    return CheckResult(ok, f'lowest charge {s.soc_min.min():.3f} of {s.n} separations; {s.tripped} tripped',
+                       f'{TIPOFF_RUNS} random tip-offs (±5 °/s per axis, any attitude, any orbit position, a new '
+                       f'unit each) and the {len(CORNERS)} corners of the rate box, 3 orbits each from '
+                       f'{s.soc0:.0%} charge.  Random: lowest {s.soc_min[:TIPOFF_RUNS].min():.3f}, median '
+                       f'{np.median(s.soc_min[:TIPOFF_RUNS]):.3f}.  Corners: lowest {corner.min():.3f}.  '
+                       f'{s.recovered}/{s.n} reached sun-safe, 95th percentile '
+                       f'{np.nanpercentile(s.sun_safe_s, 95) / 60:.0f} min.')
 
 
 def check_sun_safe() -> CheckResult:
@@ -350,8 +460,8 @@ def check_slew_settle() -> CheckResult:
     know = _three_sigma(r.knowledge_error_deg[inside[0]:])
     return CheckResult(reached <= 120.0 and hold <= 0.1, f'within 0.1° at {reached:.0f} s; holds {hold:.3f}° (3σ)',
                        f'30° roll from nadir pointing, wheels and MEKF.  Rest to rest at 0.5 °/s and 0.05 °/s² '
-                       f'takes 70 s.  Knowledge error after it {know:.3f}° (3σ), so the hold error is control: '
-                       'the PD steady-state error found under ADCS-002 (integral action, Phase 5).')
+                       f'takes 70 s.  Knowledge error after it {know:.3f}° (3σ); the rest of the hold error is '
+                       'control.')
 
 
 _FAULT_CASES = (   # (fault key, kwargs, monitor that must trip, ADCS mode at the end)
@@ -360,6 +470,115 @@ _FAULT_CASES = (   # (fault key, kwargs, monitor that must trip, ADCS mode at th
     ('star_tracker_loss', {}, 'STAR_NO_SOLUTION', 'NADIR'),
     ('wheel_failure', {}, 'WHEEL_MISMATCH', 'SUN_SAFE'),
 )
+
+
+def check_loop_margins() -> CheckResult:
+    """
+    ADCS-014: every axis of the flight pointing loop has 6 dB of gain margin each way and
+    30° of phase margin, in the discrete-time model at every flight-software rate offered.
+    """
+    from .analysis.linear import analyze
+    from .fidelity import FSW_RATES_HZ
+    from .fsw.modes import ModeConfig
+    base = flight_config(modes=ModeConfig())
+    reports = [analyze(replace(base, fsw_rate_hz=hz)) for hz in FSW_RATES_HZ]
+    worst = min(reports, key=lambda rep: min(a.pm_deg for a in rep.axes))
+    slowest = reports[0]
+    gm = min(min(a.gm_upper_db, -a.gm_lower_db) for a in slowest.axes)
+    return CheckResult(all(rep.meets() for rep in reports), worst.summary(),
+                       f'Rates {", ".join(f"{hz:g}" for hz in FSW_RATES_HZ)} Hz.  At {1 / slowest.dt:g} Hz the '
+                       f'smallest gain margin is {gm:.1f} dB: the zero-order hold delays each correction by '
+                       'half a step, so the slower the flight software, the less margin.  Model: one axis, '
+                       'rigid body, exact knowledge (analysis/linear.py).')
+
+
+@lru_cache(maxsize=1)
+def _imaging_budget():
+    """
+    The worst imaging geometry the flight software accepts: a 120 s strip at the
+    off-nadir limit (the largest roll, so the longest slant range and coarsest pixels),
+    flown from nadir pointing with the flight PID law and the MEKF.
+    """
+    from .analysis.pointing_budget import budget, imaging_pass
+    from .fsw.modes import ModeConfig
+    limit = ModeConfig().max_off_nadir_deg
+    run, r, site = imaging_pass(flight_config(), limit, 120.0)
+    return budget(run, r, site), limit
+
+
+STRIP_SEEDS = tuple(range(100, 108))
+
+
+@lru_cache(maxsize=1)
+def _imaging_ensemble():
+    """The same strip as _imaging_budget with STRIP_SEEDS independent noise draws, pooled."""
+    from .analysis.pointing_budget import imaging_strips
+    from .fsw.modes import ModeConfig
+    return imaging_strips(flight_config(), ModeConfig().max_off_nadir_deg, STRIP_SEEDS)
+
+
+def check_imaging_gsd() -> CheckResult:
+    """MIS-001: GSD ≤ 5 m at the largest off-nadir angle the flight software accepts."""
+    from .analysis.pointing_budget import GSD_REQ_M
+    from .imaging import Imager, max_off_nadir_for_gsd
+    b, limit = _imaging_budget()
+    alt = REFERENCE_MISSION.orbit.sma_km * 1e3 - 6378137.0
+    allowed = np.degrees(max_off_nadir_for_gsd(Imager.from_datasheet(), alt, GSD_REQ_M))
+    return CheckResult(b.gsd_worst_m <= GSD_REQ_M and limit <= allowed,
+                       f'{b.gsd_worst_m:.2f} m at {limit:.1f}° off nadir',
+                       f'{b.imager.product}: {b.imager.ifov * 1e6:.2f} µrad pixels give '
+                       f'{b.imager.gsd(alt)[0]:.2f} m at nadir; the GSD reaches {GSD_REQ_M:g} m at '
+                       f'{allowed:.1f}°, so the flight software refuses targets beyond '
+                       f'{limit:g}° (max_off_nadir_deg).')
+
+
+def check_geolocation() -> CheckResult:
+    """MIS-002: the geolocation budget, knowledge simulated, the rest allocated, within 150 m (3σ)."""
+    from .analysis.pointing_budget import GEOLOCATION_REQ_M
+    b, limit = _imaging_budget()
+    worst = max(b.geo_rows, key=lambda row: row.value)
+    return CheckResult(b.geolocation_3s_m <= GEOLOCATION_REQ_M, f'{b.geolocation_3s_m:.0f} m (3σ)',
+                       f'Root sum of squares of {len(b.geo_rows)} terms at {limit:.0f}° off nadir; the '
+                       f'largest is {worst.contributor.lower()} ({worst.value:.0f} m, {worst.kind}).  '
+                       'Only the knowledge term is simulated (analysis/pointing_budget.py).')
+
+
+def check_target_in_swath() -> CheckResult:
+    """MIS-003: a commanded target passes within 2 km of the strip's centre line (3σ)."""
+    from .analysis.pointing_budget import MISS_REQ_M
+    b, _ = _imaging_budget()
+    return CheckResult(b.miss_budget_m <= MISS_REQ_M and b.miss_m <= MISS_REQ_M,
+                       f'{b.miss_budget_m:.0f} m budget (3σ); {b.miss_m:.0f} m flown',
+                       f'Line-of-sight error {b.angle_3s_deg:.3f}° (3σ, with allocations) × '
+                       f'{np.mean(b.slant_m) / 1e3:.0f} km slant range, with the GNSS error.  The flown '
+                       'strip passed the site at the measured distance.')
+
+
+def check_relative_pointing() -> CheckResult:
+    """ADCS-004: RPE over any 10 s window below 0.01° (3σ) while imaging."""
+    from .analysis.pointing_budget import RPE_REQ_DEG, RPE_WINDOW_S
+    e = _imaging_ensemble()
+    rpe = e.rpe_3s_deg
+    lo, hi = e.spread(lambda b: b.rpe_3s_deg(RPE_WINDOW_S))
+    return CheckResult(rpe <= RPE_REQ_DEG, f'{rpe:.4f}° (3σ over {len(e.strips)} strips)',
+                       f'APE minus its {RPE_WINDOW_S:g} s running mean, on the line of sight, pooled over '
+                       f'{e.n_samples} samples; one strip alone gives {lo:.4f} to {hi:.4f}°.  The APE itself is '
+                       f'{e.ape_3s_deg:.3f}°.  The slow part of the error moves the strip; only the fast part '
+                       'distorts it.')
+
+
+def check_smear() -> CheckResult:
+    """ADCS-015: line-of-sight rate error below 0.008 °/s (3σ): smear under 1/3 pixel."""
+    from .analysis.pointing_budget import RATE_REQ_DEG_S
+    e = _imaging_ensemble()
+    b = e.strips[0]
+    lo, hi = e.spread(lambda s: s.rate_3s_deg_s)
+    return CheckResult(e.rate_3s_deg_s <= RATE_REQ_DEG_S,
+                       f'{e.rate_3s_deg_s:.4f} °/s (3σ over {len(e.strips)} strips): {e.smear_3s_px:.2f} px smear',
+                       f'Pooled over {e.n_samples} samples; one strip alone gives {lo:.4f} to {hi:.4f} °/s, '
+                       f'because one strip\'s 3σ is nearly its largest sample.  {b.tdi} TDI stages integrate '
+                       f'for {b.integration_s * 1e3:.1f} ms.  The rate is the difference of the {b.dt:g} s APE '
+                       'samples: it sees wander at the control bandwidth, not jitter faster than the samples.')
 
 
 def check_fault_response() -> CheckResult:
@@ -410,9 +629,17 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'separation_recovery': check_separation_recovery,
     'sun_safe': check_sun_safe,
     'slew_settle': check_slew_settle,
+    'loop_margins': check_loop_margins,
     'fault_response': check_fault_response,
+    'imaging_gsd': check_imaging_gsd,
+    'geolocation': check_geolocation,
+    'target_in_swath': check_target_in_swath,
+    'relative_pointing': check_relative_pointing,
+    'smear': check_smear,
+    'calibration_upload': check_calibration_upload,
+    'tipoff_battery': check_tipoff_battery,
 }
-FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse')
+FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse', 'loop_margins')
 
 
 @dataclass(frozen=True)
@@ -442,9 +669,11 @@ def run_matrix(ids=None, fast=False, progress=print) -> list[Row]:
     return rows
 
 
-def markdown(rows: list[Row]) -> str:
-    out = [f'# {REFERENCE_MISSION.name} verification matrix', '', REFERENCE_MISSION.summary, '',
-           '| ID | Requirement | Parent | Method | Status | Measured | Notes |', '|---|---|---|---|---|---|---|']
+def markdown(rows: list[Row], title: bool = True) -> str:
+    """The matrix as a Markdown table; title=False leaves out the heading and mission summary
+    (for a document that already has them, such as the design-review report)."""
+    head = [f'# {REFERENCE_MISSION.name} verification matrix', '', REFERENCE_MISSION.summary, ''] if title else []
+    out = head + ['| ID | Requirement | Parent | Method | Status | Measured | Notes |', '|---|---|---|---|---|---|---|']
     for row in rows:
         r, res = row.requirement, row.result
         out.append(f'| {r.id} | {r.text} | {r.parent or ""} | {r.method} | **{row.status}** | '

@@ -28,9 +28,11 @@ class Downlink:
     gyro: np.ndarray = None       # (n, 3) rad/s, NaN where invalid
     star_q: np.ndarray = None     # (n, 4) body → ECI, NaN where no solution
     mag_B: np.ndarray = None      # (n, 3) T, NaN where invalid
+    gyro_mean: np.ndarray = None  # (n, 3) rad/s: the gyro averaged over the interval ending at each sample
 
 
-_CHANNELS = {'gyro': ('imu', 'omega'), 'star_q': ('star_tracker', 'q'), 'mag_B': ('magnetometer', 'B')}
+_CHANNELS = {'gyro': ('imu', 'omega'), 'star_q': ('star_tracker', 'q'), 'mag_B': ('magnetometer', 'B'),
+             'gyro_mean': ('imu', 'omega_mean')}
 
 
 def downlink(result) -> Downlink:

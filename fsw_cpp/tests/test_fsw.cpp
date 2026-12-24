@@ -47,6 +47,23 @@ namespace ngc {
 namespace {
 
 // An MEKF with every sensor, the wheel PD law, and the IGRF dipole as the onboard field.
+// PID gains for the test inertia, as the ground's pole placement would give them
+// (ωn = 0.1 rad/s, ζ = 0.7, integral pole 0.025 rad/s), and the wheel limits.
+void set_pointing_gains(FswParams& p) {
+    const double c_p = 0.01 + 2 * 0.7 * 0.1 * 0.025, c_i = 0.01 * 0.025, c_d = 2 * 0.7 * 0.1 + 0.025;
+    for (std::size_t i = 0; i < 9; ++i) {
+        p.wp_Kp[i] = c_p * p.inertia[i];
+        p.wp_Ki[i] = c_i * p.inertia[i];
+        p.wp_Kd[i] = c_d * p.inertia[i];
+    }
+    p.wp_p_limit = c_d * 0.05 * 0.5 * kDeg;   // σ_min(Kd)·ω_max for the smallest inertia
+    p.wp_i_zone = 1.0 * kDeg;
+    p.wp_i_max = 1e-4;
+    p.wp_tau_sat = 0.007;
+    p.wp_dump = 5e-4;
+    p.wp_m_max = 0.2;
+}
+
 FswParams mekf_params() {
     FswParams p;
     p.dt = 1.0;
@@ -106,11 +123,7 @@ FswParams mode_params() {
     p.ss_kp = 1e-5;
     p.ss_spin = 3 * kDeg;
     p.ss_m_max = 0.2;
-    p.pt_kp = 2e-3;
-    p.pt_kd = 1.2e-2;
-    p.pt_dump = 5e-4;
-    p.pt_m_max = 0.2;
-    p.pt_rate = 0.5 * kDeg;
+    set_pointing_gains(p);
     p.cal_kd = 1.2e-2;
     p.cal_rate = 0.5 * kDeg;
     p.cal_period = 120.0;
@@ -185,9 +198,49 @@ TEST(Fsw, RefusesBadTables) {
     p = mode_params();
     p.slew_accel = 0.0;
     EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
+    p = mode_params();
+    p.wp_Ki[4] = std::nan("");                   // a NaN gain would make every torque NaN
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
+    p = mekf_params();
+    p.control = ControlLawKind::WHEEL_POINTING;
+    set_pointing_gains(p);
+    p.wp_i_max = -1.0;
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
+
+    p = mekf_params();
+    p.cal_mag_b[1] = std::nan("");
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_CALIBRATION);
+    p = mekf_params();
+    p.cal_gyro_dC[0] = -1.0;                     // C = I + dC has a zero row: the x gyro reads nothing
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_CALIBRATION);
 
     EXPECT_EQ(fsw.init(mekf_params()), InitStatus::OK);
     EXPECT_EQ(fsw.init(mode_params()), InitStatus::OK);
+}
+
+// The uploaded calibration corrects the readings before the estimator: the gyro-rate
+// estimator passes both through, so the telemetry shows exactly T (B_meas − b) and C ω_meas.
+TEST(Fsw, AppliesTheUploadedCalibration) {
+    FswParams p = mekf_params();
+    p.estimator = EstimatorKind::RATE_FROM_GYRO;
+    p.use_gyro = p.use_magnetometer = true;      // read the sensors, not truth
+    const Mat3 T = (Mat3() << 1.01, 0.002, 0.0, 0.002, 0.99, -0.001, 0.0, -0.001, 1.003).finished();
+    const Mat3 C = (Mat3() << 0.998, 0.0005, 0.0, -0.0005, 1.002, 0.0, 0.0, 0.0, 1.0).finished();
+    const Vec3 b(2e-7, -1e-7, 5e-8);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            p.cal_mag_dT[static_cast<std::size_t>(3 * i + j)] = T(i, j) - (i == j);   // row by row
+            p.cal_gyro_dC[static_cast<std::size_t>(3 * i + j)] = C(i, j) - (i == j);
+        }
+    store(b, p.cal_mag_b);
+    Fsw fsw;
+    ASSERT_EQ(fsw.init(p), InitStatus::OK);
+    const SensorFrame f = frame(1);
+    ActuatorCommand a;
+    Telemetry tlm;
+    fsw.step(f, GroundCommand{}, a, tlm);
+    EXPECT_LT((vec3(tlm.B_est) - T * (vec3(f.mag_B) - b)).norm(), 1e-15);
+    EXPECT_LT((vec3(tlm.omega_est) - C * vec3(f.imu_omega)).norm(), 1e-15);
 }
 
 // frame() with a charged battery: the low-power monitor reads eps_soc.
@@ -287,11 +340,13 @@ TEST(Fsw, AllocatesNothingAfterInit) {
     for (const EstimatorKind est : {EstimatorKind::PERFECT, EstimatorKind::RATE_FROM_GYRO, EstimatorKind::MEKF}) {
         for (const ControlLawKind law : {ControlLawKind::FREE_TUMBLE, ControlLawKind::BDOT, ControlLawKind::RATE_DAMPING,
                                          ControlLawKind::PD_MAGNETIC, ControlLawKind::PD_WHEELS,
-                                         ControlLawKind::CAL_MANEUVER, ControlLawKind::SUN_SAFE}) {
+                                         ControlLawKind::CAL_MANEUVER, ControlLawKind::SUN_SAFE,
+                                         ControlLawKind::WHEEL_POINTING}) {
             FswParams p = mekf_params();
             p.estimator = est;
             p.control = law;
             p.ctrl_period = 120.0;
+            set_pointing_gains(p);
             Fsw fsw;
             ASSERT_EQ(fsw.init(p), InitStatus::OK);
             ActuatorCommand u;

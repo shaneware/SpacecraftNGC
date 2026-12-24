@@ -13,9 +13,17 @@ possible to a second direction, which fixes it (`two_vector_attitude`).
     SUN_POINT   array normal → Sun;        imager → as close to nadir as possible
     NADIR       imager → nadir;            array normal → as close to the Sun as possible
                                            (yaw steering: the array collects the most power)
-    TARGET      imager → ground site;      along-track axis → along the ground track (a
-                                           push-broom imager scans rows across its motion),
-                                           in the 0° or 180° option that puts the array sunward
+    TARGET      imager → a fixed roll from  along-track axis → along the ground track,
+                nadir, across the track,   in the 0° or 180° option that puts the array
+                toward the target's strip  sunward
+
+Push-broom imaging.  The imager's detector is one row of pixels across the track; the
+image is built line by line as the ground moves under it.  So the boresight must sweep
+the ground at the ground-track speed, not stare at the site: TARGET flies a strip.  The
+roll (the cross-track off-nadir angle) is set once, from the site at mid-window, and held;
+the orbit carries the detector row along the strip, and the site crosses it near
+mid-window.  Holding the track axis along the ground track (Earth's rotation included)
+keeps the rows perpendicular to the ground motion, so the lines do not smear sideways.
 
 Slews.  The reference does not jump to a new target: it turns toward it about the
 eigenaxis (the single axis that rotates one attitude into the other) with the rate
@@ -131,19 +139,39 @@ def ground_track_direction(r, v) -> np.ndarray:
     return v - OMEGA_EARTH * np.cross(_Z, r)
 
 
-def ground_target(L: Layout, r, v, site, sign: float) -> np.ndarray:
-    return two_vector_attitude(L.payload, site - r, L.track, sign * ground_track_direction(r, v))
+def _strip_axes(r, v) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(nadir, along-track, cross-track) unit vectors: the frame a strip's roll is measured in."""
+    n = unit(-r)
+    gt = ground_track_direction(r, v)
+    a = unit(gt - (gt @ n) * n)            # along track, made exactly horizontal
+    return n, a, np.cross(a, n)
 
 
-def sunward_ground_target(L: Layout, r, v, site, sun) -> tuple[np.ndarray, float]:
+def strip_roll(r, v, site) -> float:
+    """Roll (rad) from nadir, about the along-track axis, that puts the strip over `site`:
+    the cross-track part of the line of sight.  Its along-track part only moves the
+    moment the site crosses the detector row."""
+    n, _, c = _strip_axes(r, v)
+    los = site - r
+    return float(np.arctan2(los @ c, los @ n))
+
+
+def strip(L: Layout, r, v, roll: float, sign: float) -> np.ndarray:
+    """Push-broom strip attitude: imager `roll` from nadir across the track, track axis along ±the ground track."""
+    n, a, c = _strip_axes(r, v)
+    return two_vector_attitude(L.payload, np.cos(roll) * n + np.sin(roll) * c, L.track, sign * a)
+
+
+def sunward_strip(L: Layout, r, v, roll: float, sun) -> tuple[np.ndarray, float]:
     """
-    (attitude, sign) for a ground target, with the yaw about the boresight (track axis
-    forward or backward) that turns the array more toward the Sun.  The flight software
-    and the ground planner both call this, so they choose the same attitude.
+    (attitude, sign) for a strip, with the yaw about the boresight (track axis forward or
+    backward) that turns the array more toward the Sun.  Both image the same strip, one
+    with the image upside down.  The flight software and the ground planner both call
+    this, so they choose the same attitude.
     """
     best = None
     for sign in (1.0, -1.0):
-        q = ground_target(L, r, v, site, sign)
+        q = strip(L, r, v, roll, sign)
         lit = quat_rotate(q, L.array) @ sun
         if best is None or lit > best[2]:
             best = (q, sign, lit)
@@ -181,6 +209,23 @@ def rate_between(q0: np.ndarray, q1: np.ndarray, dt: float) -> np.ndarray:
     return 2.0 * dq[:3] / dt
 
 
+def brake_speed(theta: float, w_along: float, accel: float, dt: float) -> float:
+    """
+    The fastest rate for the end of this step from which braking at `accel` still stops
+    within `theta`, in steps of dt.  The body turns by the average rate over a step, so
+    from rate v braking covers exactly v²/(2·accel) (a sum of trapezoids).  After this
+    step the turn left is theta − (w_along + v)·dt/2; requiring v²/(2a) ≤ that gives
+
+        v = −a·dt/2 + √((a·dt/2)² + 2a·(theta − w_along·dt/2))
+
+    The continuous rule √(2a·theta) ignores the step and, at 0.5 °/s and 1 Hz, stops
+    up to half a degree short.
+    """
+    h = 0.5 * accel * dt
+    room = theta - 0.5 * max(w_along, 0.0) * dt
+    return max(0.0, -h + np.sqrt(h * h + 2.0 * accel * max(room, 0.0)))
+
+
 class Slew:
     """The reference attitude and rate, shaped toward a (possibly moving) target."""
 
@@ -195,7 +240,17 @@ class Slew:
         self.w_ref = omega.copy()
 
     def step(self, q_tgt: np.ndarray, w_tgt: np.ndarray, dt: float):
-        """Reference (q_ref, ω_ref, ω̇_ref) for this step; then advances q_ref to the next step."""
+        """
+        Reference (q_ref, ω_ref, ω̇_ref) at the start of this step; then advances to the next.
+
+        The reference must move the way the body can.  The wheels hold one torque for the
+        whole step (zero-order hold), so the body's rate changes linearly from ω_ref to
+        ω_ref + ω̇_ref·dt and it turns by the average rate times dt.  The reference therefore
+        reports the start-of-step rate (what the gyro reads now) and turns by the average.
+        Reporting the end-of-step rate and turning by it gives a reference that leads the
+        body by ω̇·dt²/2 each step: 0.025° a step at 0.05 °/s², a quarter degree over a
+        10 s brake, which the loop then has to chase (found under ADCS-005, Phase 5).
+        """
         q_e = quat_mult(quat_conj(self.q_ref), q_tgt)      # rotation from the reference to the target
         if q_e[3] < 0.0:
             q_e = -q_e
@@ -205,16 +260,18 @@ class Slew:
         w_rel = self.w_ref - w_tgt_ref
         want = np.zeros(3)
         if s > 1e-15:
-            speed = min(self.rate_max, np.sqrt(2.0 * self.accel_max * theta), theta / LINEAR_ZONE_S)
+            speed = min(self.rate_max, brake_speed(theta, np.dot(w_rel, q_e[:3] / s), self.accel_max, dt),
+                        theta / LINEAR_ZONE_S)
             want = (q_e[:3] / s) * speed
         dw = want - w_rel
         n = np.linalg.norm(dw)
         lim = self.accel_max * dt
         if n > lim:
             dw = dw * (lim / n)
-        w_ref = w_rel + dw + w_tgt_ref
-        w_dot = (w_ref - self.w_ref) / dt
+        w_next = w_rel + dw + w_tgt_ref
+        w_now = self.w_ref
+        w_dot = (w_next - w_now) / dt
         q_out = self.q_ref.copy()
-        self.w_ref = w_ref
-        self.q_ref = quat_normalize(quat_mult(self.q_ref, small_rotation(w_ref * dt)))
-        return q_out, w_ref, w_dot
+        self.w_ref = w_next
+        self.q_ref = quat_normalize(quat_mult(self.q_ref, small_rotation(0.5 * (w_now + w_next) * dt)))
+        return q_out, w_now, w_dot

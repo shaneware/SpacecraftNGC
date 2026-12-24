@@ -29,6 +29,8 @@ class Payload:
     boresight: tuple = (0.0, 0.0, -1.0)     # body axis it looks along
     track_axis: tuple = (1.0, 0.0, 0.0)     # body axis that must follow the ground track while imaging
     sun_exclusion_deg: float = 30.0         # Sun keep-out half-cone (stray light, detector damage)
+    imager: str = 'Simera Sense MultiScape100'   # catalog product: optics and detector (imaging.py)
+    tdi_stages: int = 32                    # TDI stages used: more signal, longer integration, more smear
 
     @property
     def axis(self) -> np.ndarray:

@@ -97,6 +97,25 @@ TEST(Guidance, SlewRespectsItsLimitsAndSettles) {
     EXPECT_LT(settled, 100.0);
 }
 
+// Push-broom strip: the boresight is nadir rolled across the track by a fixed angle, and the
+// roll recovered from a point on that line of sight is the same angle.  Both must hold in the
+// rotating-Earth ground-track frame the imager rows are aligned to.
+TEST(Guidance, StripRollsTheBoresightAcrossTheTrack) {
+    const GuidanceLayout L;                         // defaults: imager -Z, track axis +X
+    const double a = 6.878e6, roll = 10.0 * kDeg;
+    const Vec3 r(a, 0, 0), v(0, std::sqrt(kMuEarth / a) * std::cos(1.7), std::sqrt(kMuEarth / a) * std::sin(1.7));
+    const Quat q = strip(L, r, v, roll, 1.0);
+    const Vec3 b = quat_rotate(q, L.payload);
+    const Vec3 nadir = -r.normalized();
+    EXPECT_NEAR(std::acos(b.dot(nadir)), roll, 1e-12);                          // tilted by the roll
+    EXPECT_NEAR(quat_rotate(q, L.track).dot(nadir), 0.0, 1e-12);                // track axis horizontal
+    EXPECT_NEAR(strip_roll(r, v, r + 4.0e5 * b), roll, 1e-12);                  // a point on the LOS gives the roll back
+    // The flipped strip (sign −1) images the same line of sight with the track axis reversed.
+    const Quat q2 = strip(L, r, v, roll, -1.0);
+    EXPECT_LT((quat_rotate(q2, L.payload) - b).norm(), 1e-12);
+    EXPECT_NEAR(quat_rotate(q2, L.track).dot(quat_rotate(q, L.track)), -1.0, 1e-12);
+}
+
 TEST(Guidance, PredictKeepsACircularOrbitCircular) {
     const double a = 6.878e6;
     Vec3 r(a, 0, 0), v(0, std::sqrt(kMuEarth / a), 0);

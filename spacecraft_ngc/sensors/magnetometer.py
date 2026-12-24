@@ -62,21 +62,21 @@ class Magnetometer(Sensor):
         return cls(name=name, product=product, mount=mount, rate_hz=rate_hz,
                    noise_nT=datasheet(product).value('noise_nT'))
 
-    def start(self, rng, full_errors):
-        return _MagRun(self, rng, full_errors)
+    def start(self, rng, full_errors, hw=None):
+        return _MagRun(self, rng, full_errors, hw)
 
 
 class _MagRun(SensorRun):
-    def __init__(self, s: Magnetometer, rng, full_errors):
-        super().__init__(s, rng, full_errors)
-        if full_errors and s.hard_iron_nT:
-            direction = rng.standard_normal(3)
+    def __init__(self, s: Magnetometer, rng, full_errors, hw=None):
+        super().__init__(s, rng, full_errors, hw)
+        if full_errors and s.hard_iron_nT:                # hard and soft iron: properties of the unit
+            direction = self.hw.standard_normal(3)
             self.hard_iron = s.hard_iron_nT * 1e-9 * direction / np.linalg.norm(direction)
         else:
             self.hard_iron = np.zeros(3)
         S = np.zeros((3, 3))
         if full_errors and s.soft_iron_pct:
-            S = rng.normal(0.0, s.soft_iron_pct / 100.0, (3, 3))
+            S = self.hw.normal(0.0, s.soft_iron_pct / 100.0, (3, 3))
             S = (S + S.T) / 2.0
         self.A = (np.eye(3) + S) @ self.R_mis       # body field -> measured field, before bias and noise
 

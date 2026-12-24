@@ -89,15 +89,15 @@ LTAN_H = 10.5                       # 10:30 ascending node: morning light, less 
 
 REFERENCE_MISSION = Mission(
     name='RefSat-6',
-    summary=('A fictional 6U Earth-observation CubeSat: a multispectral push-broom imager '
-             '(5 m ground sample distance, 10 km swath) in a 500 km sun-synchronous orbit '
-             'with a 10:30 ascending node, operated for 3 years.'),
+    summary=('A fictional 6U Earth-observation CubeSat: a real multispectral push-broom imager '
+             '(Simera Sense MultiScape100: 4.75 m ground sample distance, 19.4 km swath) in a 500 km '
+             'sun-synchronous orbit with a 10:30 ascending node, operated for 3 years.'),
     bus=REFERENCE_BUS,
     epoch_jd=EPOCH_JD,
     orbit=OrbitalElements(sma_km=SMA_KM, ecc=0.0005, inc_deg=round(sun_synchronous_inclination(SMA_KM), 3),
                           raan_deg=round(raan_for_ltan(LTAN_H, EPOCH_JD), 3), argp_deg=0.0, nu_deg=0.0),
-    payload={'instrument': 'multispectral push-broom imager', 'gsd_m': 5.0, 'swath_km': 10.0,
-             'line_time_ms': 0.7},
+    payload={'instrument': 'Simera Sense MultiScape100 multispectral push-broom imager', 'gsd_m': 4.75,
+             'swath_km': 19.4, 'line_time_ms': 0.67},
     conops=(
         MissionPhase('Separation and detumble', 'B-dot with magnetometer and magnetorquers',
                      'deployer separation, up to 5 °/s per axis', 'body rate < 0.5 °/s'),
@@ -116,12 +116,16 @@ REFERENCE_MISSION = Mission(
 R = Requirement
 REQUIREMENTS: tuple[Requirement, ...] = (
     # ---- Mission level: what the users need
-    R('MIS-001', 'RefSat-6 shall image ground targets between 60°S and 60°N at 5 m ground sample distance.',
-      'The users\' agricultural survey areas; 5 m resolves individual fields.', 'Analysis', 5),
+    R('MIS-001', 'RefSat-6 shall image ground targets between 60°S and 60°N at 5 m ground sample distance '
+      'or finer.',
+      'The users\' agricultural survey areas; 5 m resolves individual fields.  The imager gives 4.75 m at '
+      'nadir; off nadir the pixels grow, so this sets how far the spacecraft may roll to reach a target.',
+      'Analysis', 5, check='imaging_gsd'),
     R('MIS-002', 'Images shall be geolocated to 150 m (3σ) without ground control points.',
-      'Lets images be mapped automatically; 150 m is 30 pixels.', 'Analysis', 5),
-    R('MIS-003', 'Each commanded target shall fall within the central 60% of the 10 km swath (3σ).',
-      'Leaves 2 km on each side for pointing error.', 'Analysis', 5),
+      'Lets images be mapped automatically; 150 m is 32 pixels.', 'Analysis', 5, check='geolocation'),
+    R('MIS-003', 'Each commanded target shall pass within 2 km of the centre line of the imaged strip (3σ).',
+      'The users\' survey parcels are up to 15 km across; 2 km off centre keeps a 15 km parcel inside the '
+      '19.4 km swath: (19.4 − 15) / 2 = 2.2 km.', 'Analysis', 5, check='target_in_swath'),
     R('MIS-004', 'RefSat-6 shall recover from deployer separation without ground contact.',
       'The first ground pass may be hours after separation.', 'Analysis', 4, check='separation_recovery'),
     R('MIS-005', 'RefSat-6 shall operate for 3 years in its 500 km sun-synchronous orbit.',
@@ -135,13 +139,15 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'Analysis', 1, parent='MIS-004', check='detumble'),
     R('ADCS-002', 'The ADCS shall hold the commanded attitude to 0.1° absolute pointing error (3σ) while imaging.',
       'MIS-003 allows 2 km at 500 km = 0.23°; ADCS gets 0.1°, the rest goes to payload alignment, '
-      'thermal distortion and orbit knowledge.',
+      'thermal distortion and orbit knowledge (the pointing budget: analysis/pointing_budget.py).',
       'Analysis', 5, parent='MIS-003', check='pointing_hold'),
     R('ADCS-003', 'The ADCS shall know the attitude to 0.015° (3σ) while imaging.',
       'MIS-002: 150 m at 500 km = 0.017°; a little is reserved for timing and alignment.',
       'Analysis', 2, parent='MIS-002', check='knowledge_hold'),
     R('ADCS-004', 'Relative pointing error shall be below 0.01° (3σ) over any 10 s while imaging.',
-      'Push-broom images distort if the line of sight wanders during a strip.', 'Analysis', 5, parent='MIS-001'),
+      'Push-broom images distort if the line of sight wanders during a strip: 0.01° is 87 m, 18 pixels, '
+      'over 10 s (70 km of strip).  The ground removes slower wander using the attitude telemetry.',
+      'Analysis', 5, parent='MIS-001', check='relative_pointing'),
     R('ADCS-005', 'The ADCS shall slew 30° and settle within 0.1° in 120 s.',
       'Lets the imager reach targets off the ground track on one pass.', 'Analysis', 4, parent='MIS-001',
       check='slew_settle'),
@@ -178,16 +184,40 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'Contacts cover minutes per orbit; a fault must be contained before the next pass.  3 minutes is 3% of an '
       'orbit, and at the 2 °/s rate limit the attitude cannot wander far.',
       'Analysis', 4, parent='MIS-005', check='fault_response'),
+    R('ADCS-014', 'Every axis of the attitude pointing loop shall have at least 6 dB of gain margin and 30° of '
+      'phase margin, analyzed in discrete time at the flight-software rate.',
+      'Margins cover what the model leaves out: inertia error, actuator lag, sensor delay.  6 dB lets the loop '
+      'gain double (or halve) before instability; 30° tolerates extra delay of PM/ωc.  NASA GSFC-STD-1000 Rev G, '
+      'rule 1.30 (Controller Stability Margins); the rule names sample-data and delay effects for the analysis.',
+      'Analysis', 5, parent='ADCS-002', check='loop_margins'),
 
     # ---- Simulation: why the analysis can be believed
+    R('ADCS-015', 'While imaging, the line-of-sight rate error shall be below 0.008 °/s (3σ).',
+      'The image of a point must move less than 1/3 pixel during one integration: 32 TDI stages of 0.67 ms '
+      'lines take 21.5 ms, and 1/3 of a 9.48 µrad pixel in 21.5 ms is 1.5e-4 rad/s = 0.0084 °/s.',
+      'Analysis', 5, parent='MIS-001', check='smear'),
+    R('ADCS-016', 'With the star tracker lost, the ADCS shall know the attitude to 2° (3σ) from the sun sensor, '
+      'magnetometer and gyro, using the calibration uploaded after commissioning.',
+      'A star-tracker outage must not end the mission: 2° keeps the array on the Sun and the imager out of '
+      'it while the ground recovers.  Uncalibrated, the magnetometer\'s hard and soft iron alone put the '
+      'field direction several degrees off.  The calibration is fitted once on the ground (ADCS-011, '
+      'ADCS-012) and only holds for the unit it was fitted on.',
+      'Analysis', 5, parent='ADCS-013', check='calibration_upload'),
+    R('ADCS-017', 'From any tip-off within ADCS-001 (up to 5 °/s per axis), at any attitude and any point in '
+      'the orbit, autonomous separation recovery shall keep the battery above the safe-mode trip (25%).',
+      'MIS-004 asks for recovery; this asks for it with margin.  Until sun-safe turns the array to the Sun '
+      'the battery only drains, and how far depends on the tip-off, the attitude and when eclipse comes.  '
+      'One worst-looking case cannot show the margin: a Monte Carlo over all of them, plus the corners of '
+      'the rate box, can.', 'Analysis', 5, parent='MIS-004', check='tipoff_battery'),
     R('SIM-001', 'The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.',
       'Every magnetic analysis inherits this error.', 'Test', 1, check='sim_igrf'),
     R('SIM-002', 'Disturbance torques shall change the angular momentum by their integrated impulse, '
       'within 0.5%.',
       'Proves the disturbances enter the dynamics correctly, not just that they are computed.',
       'Test', 1, check='sim_impulse'),
-    R('SIM-003', 'The flight attitude estimator shall be statistically consistent: over the reference hold its '
-      'mean attitude NEES shall lie between 0.5 and 2 times its 3 degrees of freedom.',
+    R('SIM-003', 'The flight attitude estimator shall be statistically consistent: over 20 Monte Carlo runs of the '
+      'reference hold, its ensemble-average attitude NEES shall lie between 0.5 and 2 times its 3 degrees of '
+      'freedom.',
       'Knowledge budgets, fault detection and the controller all trust the filter\'s covariance.  An '
       'overconfident filter ignores good measurements and can diverge without warning.',
       'Analysis', 2, check='mekf_consistency'),

@@ -13,6 +13,22 @@ Vec3 vec3_at(const std::array<double, 3>& a) { return Vec3(a[0], a[1], a[2]); }
 // v_rel = v − ω_E × r, with ω_E along ECI +Z.
 Vec3 ground_track_direction(const Vec3& r, const Vec3& v) { return v - kEarthRate * Vec3::UnitZ().cross(r); }
 
+// The frame a strip's roll is measured in: nadir, along track (made exactly horizontal),
+// and cross track.  A small struct returned by value: three Vec3 copies cost less than
+// the clarity they buy, and the compiler usually builds them in place (copy elision).
+struct StripAxes {
+    Vec3 nadir, along, cross;
+};
+
+StripAxes strip_axes(const Vec3& r, const Vec3& v) {
+    StripAxes s;
+    s.nadir = (-r).normalized();
+    const Vec3 gt = ground_track_direction(r, v);
+    s.along = (gt - gt.dot(s.nadir) * s.nadir).normalized();
+    s.cross = s.along.cross(s.nadir);
+    return s;
+}
+
 }  // namespace
 
 void GuidanceLayout::init(const FswParams& p) {
@@ -84,8 +100,21 @@ Quat nadir(const GuidanceLayout& L, const Vec3& r, const Vec3& sun) {
     return two_vector_attitude(L.payload, -r, L.array, sun);
 }
 
-Quat ground_target(const GuidanceLayout& L, const Vec3& r, const Vec3& v, const Vec3& site, double sign) {
-    return two_vector_attitude(L.payload, site - r, L.track, sign * ground_track_direction(r, v));
+// Push-broom imaging: the detector is one row of pixels across the track, and the image is
+// built as the ground moves under it.  The boresight must sweep the ground, not stare at the
+// site, so the attitude is nadir rolled by a fixed angle across the track.  The roll is the
+// cross-track part of the line of sight to the site; its along-track part only sets when
+// the site crosses the detector row.
+double strip_roll(const Vec3& r, const Vec3& v, const Vec3& site) {
+    const StripAxes s = strip_axes(r, v);
+    const Vec3 los = site - r;
+    return std::atan2(los.dot(s.cross), los.dot(s.nadir));
+}
+
+Quat strip(const GuidanceLayout& L, const Vec3& r, const Vec3& v, double roll, double sign) {
+    const StripAxes s = strip_axes(r, v);
+    return two_vector_attitude(L.payload, std::cos(roll) * s.nadir + std::sin(roll) * s.cross, L.track,
+                               sign * s.along);
 }
 
 double Margins::min() const { return std::min({star_sun, star_earth, payload_sun}); }
@@ -110,6 +139,16 @@ Vec3 rate_between(const Quat& q0, const Quat& q1, double dt) {
     return 2.0 * dq.head<3>() / dt;      // vec(dq) ≈ θ/2 · axis for a small turn
 }
 
+double brake_speed(double theta, double w_along, double accel, double dt) {
+    // From rate v, braking at `accel` in steps of dt covers v²/(2·accel) when the body turns
+    // by the average rate each step.  After this step the turn left is theta − (w + v)·dt/2,
+    // so v solves v²/(2a) + v·dt/2 = theta − w·dt/2.  The continuous rule √(2a·theta)
+    // ignores the step and stops up to rate·dt/2 short.
+    const double h = 0.5 * accel * dt;
+    const double room = std::max(0.0, theta - 0.5 * std::max(w_along, 0.0) * dt);
+    return std::max(0.0, -h + std::sqrt(h * h + 2.0 * accel * room));
+}
+
 void Slew::init(double rate_max, double accel_max) {
     rate_max_ = rate_max;
     accel_max_ = accel_max;
@@ -130,21 +169,27 @@ Reference Slew::step(const Quat& q_target, const Vec3& w_target, double dt) {
     const Vec3 w_rel = w_ref_ - w_tgt_ref;
     Vec3 want = Vec3::Zero();
     if (s > 1e-15) {
-        const double speed = std::min({rate_max_, std::sqrt(2.0 * accel_max_ * theta), theta / kLinearZone});
-        want = (q_e.head<3>() / s) * speed;             // along the eigenaxis
+        const Vec3 axis = q_e.head<3>() / s;
+        const double speed =
+            std::min({rate_max_, brake_speed(theta, w_rel.dot(axis), accel_max_, dt), theta / kLinearZone});
+        want = axis * speed;                             // along the eigenaxis
     }
     Vec3 dw = want - w_rel;
     const double n = dw.norm();
     const double lim = accel_max_ * dt;
     if (n > lim) dw = dw * (lim / n);
-    const Vec3 w_ref = w_rel + dw + w_tgt_ref;
+    const Vec3 w_next = w_rel + dw + w_tgt_ref;
 
+    // The reference moves the way the body can.  The wheels hold one torque for the step
+    // (zero-order hold), so the rate changes linearly from w_ref_ to w_next and the body
+    // turns by the average rate.  Report the start-of-step rate and turn by the average;
+    // turning by w_next would lead the body by ω̇·dt²/2 every step.
     Reference out;
     out.q = q_ref_;
-    out.omega = w_ref;
-    out.omega_dot = (w_ref - w_ref_) / dt;
-    w_ref_ = w_ref;
-    q_ref_ = quat_normalize(quat_mult(q_ref_, small_rotation(w_ref * dt)));
+    out.omega = w_ref_;
+    out.omega_dot = (w_next - w_ref_) / dt;
+    q_ref_ = quat_normalize(quat_mult(q_ref_, small_rotation(0.5 * (w_ref_ + w_next) * dt)));
+    w_ref_ = w_next;   // after the rotation: it used the old value
     return out;
 }
 

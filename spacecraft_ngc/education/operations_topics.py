@@ -137,7 +137,9 @@ OPERATIONS_TOPICS = {
                     "directions.\n\n"
                     "  SUN_POINT: array normal → Sun (primary), imager → nadir (secondary).\n"
                     "  NADIR: imager → nadir (primary), array → Sun (secondary).\n"
-                    "  TARGET: imager → ground site (primary), +X along the ground track (secondary).\n"
+                    "  TARGET: imager → a fixed roll from nadir across the track, over the target's\n"
+                    "          strip (primary), +X along the ground track (secondary).  A push-broom\n"
+                    "          imager must sweep the ground, not stare at it (topic: Push-Broom Imaging).\n"
                     "  INERTIAL: a fixed q_ref sent by the ground."
                 ),
                 "key_points": [
@@ -149,8 +151,8 @@ OPERATIONS_TOPICS = {
             {
                 "heading": "Tracking a moving target",
                 "body": (
-                    "Nadir and ground targets move: the reference turns about once per orbit in "
-                    "nadir, and much faster near a target's closest approach.  A controller that "
+                    "Nadir and imaging strips move: the reference turns about once per orbit, "
+                    "0.063 °/s, to keep following local nadir.  A controller that "
                     "sees only the attitude error lags behind, by roughly ω_ref·(Kd/Kp).\n\n"
                     "So guidance also gives the rate, found by evaluating the attitude one second "
                     "ahead and differencing.  The tracking law then reads\n\n"
@@ -159,8 +161,8 @@ OPERATIONS_TOPICS = {
                     "reference feels no damping torque.  The I·ω̇_ref term supplies the "
                     "acceleration the reference needs, and ω × (Iω + h) cancels the gyroscopic "
                     "coupling with the wheels' stored momentum.\n\n"
-                    "Measured on RefSat-6 at Standard fidelity: while the imager is on, the error "
-                    "stays below 0.082°, inside ADCS-002's 0.1° (3σ)."
+                    "Measured on RefSat-6 (the Pointing Budget's 12° strip: PID, MEKF, 1 Hz): while "
+                    "the imager is on, the line-of-sight error is 0.047° (3σ), inside ADCS-002's 0.1°."
                 ),
                 "key_points": [
                     "A PD on attitude error alone lags a moving reference; feed the reference rate.",
@@ -221,13 +223,13 @@ OPERATIONS_TOPICS = {
             "Time to reach ω_max: 0.5 / 0.05 = 10 s, covering ½·0.05·10² = 2.5°.  Braking: the same.\n"
             "A 30° slew: 10 + (30 − 5)/0.5 + 10 = 70 s.  With 20–30 s to settle, that fits the 120 s "
             "of ADCS-005.\n\n"
-            "But a target 28° off nadir needed a 48° slew in the runs: the yaw also changes, from "
+            "But in Phase 4, with a 30° limit, a target 28° off nadir needed a 48° slew: the yaw also changes, from "
             "'array toward the Sun' (nadir) to 'track axis along the ground track' (target).  "
             "48° takes 10 + 86 + 10 = 106 s.  With a 120 s lead, the braking ended 12 s before "
             "the imager turned on, and the image started at 0.175° error, failing ADCS-002.\n"
             "The fix was in planning, not control: the lead is now 180 s, and the planner keeps a "
             "window only if slew time + 30 s of settling fits inside it.  The same window then "
-            "images at 0.082°."
+            "imaged at 0.082° (Phase 4's PD law).  The 12° limit of Phase 5 (5 m GSD) keeps slews shorter."
         ),
     },
 
@@ -434,8 +436,8 @@ OPERATIONS_TOPICS = {
                     "Each command is checked twice.  At receipt: is the time in the past, are the "
                     "arguments in range, is the queue full?  A failure is reported at once, while "
                     "the station can still see the spacecraft.  At execution: is the mode right, is "
-                    "the battery above 50%, is the star tracker working, is the target within 30° of "
-                    "nadir and outside the keep-out cones at mid-window?  The state may have "
+                    "the battery above 50%, is the star tracker working, is the target within 12° of "
+                    "nadir (the 5 m GSD limit) and outside the keep-out cones at mid-window?  The state may have "
                     "changed since receipt, so the second check is the one that protects the "
                     "spacecraft.\n\n"
                     "Every command has a sequence number, and telemetry reports the last command's "
@@ -452,8 +454,8 @@ OPERATIONS_TOPICS = {
                 "heading": "Planning imaging windows",
                 "body": (
                     "The ground planner searches the next 3 hours in 10 s steps for each target's "
-                    "closest approach.  A window is kept if the off-nadir angle there is at most 28° "
-                    "(2° inside the onboard 30° limit, to absorb prediction error), the Sun is at "
+                    "closest approach.  A window is kept if the off-nadir angle there is at most 10° "
+                    "(2° inside the onboard 12° limit, to absorb prediction error), the Sun is at "
                     "least 15° above the target's horizon (a picture needs light), and the keep-out "
                     "check passes.  The slew from nadir to the target, plus 30 s to settle, must fit "
                     "in the 180 s imaging lead.  Windows closer than 300 s are not both kept: the "

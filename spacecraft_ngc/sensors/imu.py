@@ -76,13 +76,13 @@ class IMU(Sensor):
                    accel_vrw_mps_rthr=ds.value('accel_vrw_mps_rthr'),
                    accel_bias_instability_ug=ds.value('accel_bias_instability_ug'))
 
-    def start(self, rng, full_errors):
-        return _IMURun(self, rng, full_errors)
+    def start(self, rng, full_errors, hw=None):
+        return _IMURun(self, rng, full_errors, hw)
 
 
 class _IMURun(SensorRun):
-    def __init__(self, s: IMU, rng, full_errors):
-        super().__init__(s, rng, full_errors)
+    def __init__(self, s: IMU, rng, full_errors, hw=None):
+        super().__init__(s, rng, full_errors, hw)
         self.arw = s.gyro_arw_deg_rthr * DEG / 60.0              # rad/√s
         self.vrw = s.accel_vrw_mps_rthr / 60.0                   # m/s/√s
         self.bias_sigma = s.gyro_bias_instability_deg_hr * DEG / 3600.0
@@ -94,10 +94,10 @@ class _IMURun(SensorRun):
         else:
             self.turn_on = self.drift = self.accel_bias = np.zeros(3)
         self.M = np.zeros((3, 3))          # scale factor (diagonal) + non-orthogonality (off-diagonal)
-        if full_errors and s.gyro_scale_factor_pct:
-            self.M += np.diag(rng.normal(0.0, s.gyro_scale_factor_pct / 100.0, 3))
+        if full_errors and s.gyro_scale_factor_pct:          # scale factor and axes: properties of the unit
+            self.M += np.diag(self.hw.normal(0.0, s.gyro_scale_factor_pct / 100.0, 3))
         if full_errors and s.gyro_nonorthogonality_deg:
-            self.M += (1 - np.eye(3)) * rng.normal(0.0, np.radians(s.gyro_nonorthogonality_deg), (3, 3))
+            self.M += (1 - np.eye(3)) * self.hw.normal(0.0, np.radians(s.gyro_nonorthogonality_deg), (3, 3))
         self.K = (np.eye(3) + self.M) @ self.R_mis    # body rate -> measured rate, before bias and noise
 
     @property

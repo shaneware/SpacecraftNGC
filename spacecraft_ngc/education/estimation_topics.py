@@ -257,14 +257,14 @@ ESTIMATION_TOPICS = {
                     "magnetometer and the orbit are needed.\n\n"
                     "Step 2, alignment.  With the star tracker's attitude, the reference field is known "
                     "in body axes.  The rotation left over is Wahba's problem, solved with an SVD.\n\n"
-                    "On the calibration pass (3000 nT hard iron, 2% soft iron, 1° misalignment): "
-                    "3262 nT error before, 53 nT (3σ) after, graded on samples the fit never saw.  "
-                    "ADCS-011 asks for 300 nT."
+                    "On the calibration pass of flight unit 7 (3000 nT hard iron, 2% soft iron, 1° "
+                    "misalignment): about 3400–4200 nT of error before, 61 nT (3σ) after on the worst "
+                    "of 8 noise draws, graded on samples the fit never saw.  ADCS-011 asks for 300 nT."
                 ),
                 "key_points": [
                     "Step 1 uses only |B| from IGRF: works while tumbling.",
                     "Step 2 needs an attitude reference to find the rotation.",
-                    "3262 nT → 53 nT on held-out data.",
+                    "About 3400 nT → 61 nT (worst of 8 draws) on held-out data.",
                 ],
             },
             {
@@ -275,15 +275,30 @@ ESTIMATION_TOPICS = {
                     "unknowns of K and b (ground/gyro.py).  K's polar decomposition K = R·P separates "
                     "the gyro-to-tracker alignment R from the scale factors (diagonal of P) and the "
                     "non-orthogonality (the rest of P).\n\n"
-                    "On the calibration pass (0.5% scale factor, 0.25° non-orthogonality, 0.5° "
-                    "mounting): worst element of K wrong by 1.39% before, 0.089% after (ADCS-012 asks "
-                    "for 0.1%).  The calibrated rate error, 0.012 °/s RMS, is the gyro's noise "
-                    "floor.  What remains is the bias drifting during the pass."
+                    "On the calibration pass of unit 7 (0.5% scale factor, 0.25° non-orthogonality, "
+                    "0.5° mounting): worst element of K wrong by 1.49% before, 0.045% after on the "
+                    "worst of 8 noise draws (median 0.035%; ADCS-012 asks for 0.1%).\n\n"
+                    "Getting there took three fixes, each found by testing a premise rather than "
+                    "tuning:\n"
+                    "  • The gyro over a star pair.  The first fit averaged the gyro samples at the "
+                    "two ends of each 2 s interval.  The mean of two end points of a curve is not its "
+                    "mean: for ω = a·sin(Ωt) it reads low by (ΩΔt)²/12, 0.09% on the 120 s axis, "
+                    "and the fit takes that for a scale factor.  Telemetry now carries the gyro "
+                    "averaged over each frame (a delta angle / Δt), the true interval mean.\n"
+                    "  • Enough samples in that average.  At 1 Hz a 2 s frame holds two samples; the "
+                    "pass runs the flight software at 10 Hz, so it holds 20.\n"
+                    "  • The same sky every pass.  Tracking rates alone let each run's gyro bias "
+                    "turn into attitude drift, so Earth and Sun blocked the star tracker for "
+                    "anywhere from 30% to 92% of the pass.  Tracking an attitude profile makes "
+                    "every pass see the same sky: about 1,070 star pairs in the fit window every time.\n\n"
+                    "The bias drifting during the pass, the first suspect, turned out not to "
+                    "matter: removing the true bias exactly changed the error from 0.117% to 0.101%."
                 ),
                 "key_points": [
                     "Star-tracker attitude differences give the true rate.",
                     "One linear least-squares solve for 12 numbers.",
-                    "1.39% → 0.089% with a designed maneuver.",
+                    "1.49% → 0.045% (worst of 8) with a designed maneuver and frame-averaged telemetry.",
+                    "Average the gyro over exactly the star pair's interval, not its end points.",
                 ],
             },
             {
@@ -296,9 +311,10 @@ ESTIMATION_TOPICS = {
                     "fit can tell rate-proportional errors from bias.  Peak |ω| is 0.93 °/s, below the "
                     "star tracker's 1 °/s limit.  The rods stay off, so the magnetometer sees only "
                     "Earth.\n\n"
-                    "Not done here yet: uploading the calibration to the flight software.  That needs "
-                    "a flight parameter table (FswParams), planned with the C++ flight software in "
-                    "Phase 3.  The default sensor suite models already-calibrated sensors."
+                    "The maneuver is an attitude profile: the reference starts at the first attitude "
+                    "estimate and is integrated from the commanded rates, and the law adds attitude "
+                    "feedback (Kp) to the rate tracking.  The fits are uploaded to the flight "
+                    "software's parameter table: see 'Flight Units' for the upload and what it buys."
                 ),
                 "key_points": [
                     "Excite every axis, faster than the bias drifts, slower than the sensor limits.",
@@ -310,7 +326,7 @@ ESTIMATION_TOPICS = {
             "Why the gyro scale factor matters.\n\n"
             "A 30° slew with a 0.5% scale-factor error:  30° × 0.005 = 0.15° of attitude error,\n"
             "ten times RefSat-6's 0.015° knowledge budget, until the next star-tracker update.\n"
-            "Calibrated to 0.089%:  30° × 0.00089 = 0.027°, removed by the next update."
+            "Calibrated to 0.045%:  30° × 0.00045 = 0.014°, removed by the next update."
         ),
     },
 }

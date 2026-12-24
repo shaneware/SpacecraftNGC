@@ -6,14 +6,21 @@ The simulation keeps two worlds apart:
   • Flight software — sees only `Reading`s produced by sensor models.
 
 A sensor is configuration (a frozen dataclass: product, mount, rate, error
-parameters).  `start(rng, full_errors)` creates its per-run state — turn-on bias,
-drifting bias, misalignment drawn for this run — and returns a `SensorRun` whose
+parameters).  `start(rng, full_errors, hw)` creates its per-run state and returns a
+`SensorRun` whose
 `sample(truth)` returns a new Reading when one is due, or None between samples.
 A Reading may be invalid (sensor blinded, in eclipse, rate too high); `reason`
 says why, so the GUI and the education panel can explain it.
 
 Each sensor draws from its own random stream, so adding a sensor never changes
 another sensor's noise.
+
+Two kinds of error, two streams.  Errors fixed when the unit was built and mounted
+(misalignment, hard and soft iron, gyro scale factor and axis non-orthogonality) belong
+to the hardware: they are the same every time the spacecraft flies, which is what makes
+calibrating them worthwhile.  They are drawn from `hw`.  Errors that change at every
+power-on or every sample (turn-on bias, bias drift, noise) are drawn from `rng`.  With no
+`hw` stream (SimConfig.hardware_seed None) both come from `rng`: a new unit every run.
 """
 
 from dataclasses import dataclass, field
@@ -102,18 +109,19 @@ class Sensor:
     misalignment_deg: float = param(0.0, 'Install misalignment (°)',
                                     hint='  ← mounting error; not a datasheet value')
 
-    def start(self, rng: np.random.Generator, full_errors: bool) -> 'SensorRun':
+    def start(self, rng: np.random.Generator, full_errors: bool, hw: np.random.Generator = None) -> 'SensorRun':
         raise NotImplementedError
 
 
 class SensorRun:
     """Per-run state of one sensor; subclasses implement `measure`."""
 
-    def __init__(self, sensor: Sensor, rng: np.random.Generator, full_errors: bool):
+    def __init__(self, sensor: Sensor, rng: np.random.Generator, full_errors: bool, hw: np.random.Generator = None):
         self.sensor = sensor
-        self.rng = rng
+        self.rng = rng                                  # per run: noise, turn-on bias
+        self.hw = rng if hw is None else hw             # per unit: errors fixed at build and mounting
         self.full_errors = full_errors
-        self.R_mis = misalignment_matrix(sensor.misalignment_deg, rng) if full_errors else np.eye(3)
+        self.R_mis = misalignment_matrix(sensor.misalignment_deg, self.hw) if full_errors else np.eye(3)
         self._next_t = 0.0
         self._last_t = None
 

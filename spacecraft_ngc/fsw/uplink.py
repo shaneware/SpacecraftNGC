@@ -7,15 +7,17 @@ this way: it knows nothing about Python objects, only the bytes of FswParams.
 Everything a ground system computes in advance is done here, in Python:
   • filter noise from the sensor datasheets (MekfEstimator.tuning),
   • the onboard IGRF coefficients for the epoch's date,
-  • gains in SI units.
+  • gains in SI units, and the wheel pointing gain matrices designed from the inertia
+    and the flight-software step (control/design.py: PD, PID by pole placement, LQR).
 
     fsw_params(cfg) -> FswParams       raises ValueError for anything not yet ported
 """
 
 import numpy as np
 
+from ..control.design import PointingGains
 from ..control.laws import (BdotDetumble, CalibrationManeuver, FreeTumble, GyroRateDamping, PDPointing,
-                            PDWheels, SunSafeSpin)
+                            PDWheels, SunSafeSpin, WheelPointing)
 from ..estimation import MekfEstimator, PerfectKnowledge, RateFromGyro, primary_sensors
 from ..physics.geomagnetic import decimal_year, igrf_coefficients
 from .messages import (IGRF_NMAX, MAX_RODS, MAX_WHEELS, AdcsMode, ControlLawKind, EstimatorKind, FieldModelKind,
@@ -59,8 +61,27 @@ def _estimator(p: FswParams, est, cfg):
         raise ValueError(f'The C++ flight software has no {type(est).__name__} estimator yet.')
 
 
-def _control(p: FswParams, law):
-    if isinstance(law, FreeTumble):
+def _wheel_pointing(p: FswParams, g: PointingGains):
+    """The gain-matrix pointing controller's table (control/pointing.py)."""
+    p.wp_Kp, p.wp_Ki, p.wp_Kd = (np.asarray(K, float).ravel() for K in (g.Kp, g.Ki, g.Kd))
+    p.wp_p_limit, p.wp_i_zone, p.wp_i_max, p.wp_tau_sat = g.p_limit, g.i_zone, g.i_max, g.tau_sat
+    p.wp_dump, p.wp_m_max = g.k_dump, g.m_max
+    p.wp_ff_gravity, p.wp_ff_dipole = g.ff_gravity, g.ff_dipole
+    p.wp_dipole_est = np.zeros(3) if g.dipole_est is None else np.asarray(g.dipole_est, float)
+
+
+def gains_from_params(p: FswParams) -> PointingGains:
+    """What the flight software reads back from the table: the inverse of _wheel_pointing."""
+    return PointingGains(p.wp_Kp.reshape(3, 3), p.wp_Ki.reshape(3, 3), p.wp_Kd.reshape(3, 3), p.wp_p_limit,
+                         p.wp_i_zone, p.wp_i_max, p.wp_tau_sat, p.wp_dump, p.wp_m_max, bool(p.wp_ff_gravity),
+                         bool(p.wp_ff_dipole), np.asarray(p.wp_dipole_est, float))
+
+
+def _control(p: FswParams, law, cfg):
+    if isinstance(law, WheelPointing):
+        p.control = ControlLawKind.WHEEL_POINTING
+        _wheel_pointing(p, law.gains(cfg))
+    elif isinstance(law, FreeTumble):
         p.control = ControlLawKind.FREE_TUMBLE
     elif isinstance(law, BdotDetumble):
         p.control, p.ctrl_gain, p.ctrl_m_max = ControlLawKind.BDOT, law.gain, law.m_max
@@ -73,7 +94,7 @@ def _control(p: FswParams, law):
         p.control, p.ctrl_kp, p.ctrl_kd = ControlLawKind.PD_WHEELS, law.kp, law.kd
         p.ctrl_gain, p.ctrl_m_max, p.ctrl_rate = law.k_dump, law.m_max, np.radians(law.max_slew_deg_s)
     elif isinstance(law, CalibrationManeuver):
-        p.control, p.ctrl_kd = ControlLawKind.CAL_MANEUVER, law.kd
+        p.control, p.ctrl_kp, p.ctrl_kd = ControlLawKind.CAL_MANEUVER, law.kp, law.kd
         p.ctrl_rate, p.ctrl_period = np.radians(law.rate_deg_s), law.period_s
     elif isinstance(law, SunSafeSpin):
         p.control, p.ctrl_gain, p.ctrl_kp = ControlLawKind.SUN_SAFE, law.gain, law.kp
@@ -100,10 +121,17 @@ def fsw_params(cfg) -> FswParams:
     p.rod_axes[:3 * len(rods)] = cfg.magnetorquers.axes.ravel()
     p.rod_m_max[:len(rods)] = [rod.m_max for rod in rods]
     _estimator(p, cfg.estimator, cfg)
-    _control(p, cfg.control)
+    _control(p, cfg.control, cfg)
     _layout(p, cfg)
     if cfg.modes is not None:
         _modes(p, cfg.modes)
+        _wheel_pointing(p, cfg.modes.pointing().gains(cfg))
+    if cfg.calibration is not None:
+        cfg.calibration.write(p)                 # else the zeros: no correction
+        from . import calibration
+        if not calibration.check(p):
+            raise ValueError(f'The uploaded calibration ({cfg.calibration.source or "unnamed"}) is not finite '
+                             'or makes a sensor singular.')
     return p
 
 
@@ -143,8 +171,7 @@ def _modes(p: FswParams, m):
     p.soc_safe, p.soc_charge, p.soc_resume, p.soc_imaging = m.soc_safe, m.soc_charge, m.soc_resume, m.soc_imaging
     p.bdot_gain, p.bdot_m_max = m.bdot_gain, m.bdot_m_max
     p.ss_gain, p.ss_kp, p.ss_spin, p.ss_m_max = m.ss_gain, m.ss_kp, rad(m.ss_spin_deg_s), m.ss_m_max
-    p.pt_kp, p.pt_kd, p.pt_dump, p.pt_m_max, p.pt_rate = m.pt_kp, m.pt_kd, m.pt_dump, m.pt_m_max, rad(m.pt_rate_deg_s)
-    p.cal_kd, p.cal_rate, p.cal_period = m.cal_kd, rad(m.cal_rate_deg_s), m.cal_period_s
+    p.cal_kp, p.cal_kd, p.cal_rate, p.cal_period = m.cal_kp, m.cal_kd, rad(m.cal_rate_deg_s), m.cal_period_s
     p.slew_rate, p.slew_accel = rad(m.slew_rate_deg_s), rad(m.slew_accel_deg_s2)
     p.max_off_nadir, p.imaging_lead = rad(m.max_off_nadir_deg), m.imaging_lead_s
     p.fdir_enabled, p.fdir_imu_time, p.fdir_mag_samples = m.fdir_enabled, m.fdir_imu_time_s, m.fdir_mag_samples

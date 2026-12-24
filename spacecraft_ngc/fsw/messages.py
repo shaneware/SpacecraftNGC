@@ -96,13 +96,14 @@ class ControlLawKind(IntEnum):
     PD_WHEELS = 4
     CAL_MANEUVER = 5
     SUN_SAFE = 6
+    WHEEL_POINTING = 7
 
     @property
     def label(self) -> str:
         return _CONTROLLAWKIND_LABELS[self]
 
 
-_CONTROLLAWKIND_LABELS = ('no control', 'B-dot detumbling', 'gyro rate damping', 'PD pointing, magnetorquers', 'PD pointing, reaction wheels, magnetic momentum dumping', 'calibration maneuver, reaction wheels', 'sun-safe spin, magnetorquers only')
+_CONTROLLAWKIND_LABELS = ('no control', 'B-dot detumbling', 'gyro rate damping', 'PD pointing, magnetorquers', 'PD pointing, reaction wheels, magnetic momentum dumping', 'calibration maneuver, reaction wheels', 'sun-safe spin, magnetorquers only', 'gain-matrix pointing, reaction wheels (PID or LQR gains designed on the ground: wp_*)')
 
 
 class SystemMode(IntEnum):
@@ -269,23 +270,24 @@ class InitStatus(IntEnum):
     TOO_MANY_RODS = 5
     BAD_LIMIT = 6
     BAD_MODE = 7
+    BAD_CALIBRATION = 8
 
     @property
     def label(self) -> str:
         return _INITSTATUS_LABELS[self]
 
 
-_INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX', 'more rods than MAX_RODS', 'a limit, gain or threshold not positive where it must be', 'the initial ADCS mode is not allowed in the initial system mode')
+_INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX', 'more rods than MAX_RODS', 'a limit, gain or threshold not positive where it must be', 'the initial ADCS mode is not allowed in the initial system mode', 'a sensor correction is not finite, or would make a sensor singular')
 
 
-_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???ddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddddBdddddddddddddddddddddddddddddddddddd?BBddddddddd?ddddddddddddddddddddddddddddddd?dBdddddd')
+_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???dddddddddddddddddddddddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddddBdddddddddddddddddddddddddddddddddddd?BBddddddddd?dddddddddddddddddddddddddddddddddddddddddddddddddddd??ddddddddddd?dBdddddd')
 
 
 @dataclass
 class FswParams:
     """The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains."""
     MSG_ID: ClassVar[int] = 5
-    WIRE_SIZE: ClassVar[int] = 4220
+    WIRE_SIZE: ClassVar[int] = 4646
 
     dt: float = 0.0   # Control period: time between steps [s]
     epoch_jd: float = 0.0   # Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
@@ -307,6 +309,9 @@ class FswParams:
     mekf_R_star: np.ndarray = field(default_factory=lambda: np.zeros(9))   # MEKF: star-tracker attitude noise covariance, body axes, row by row [rad²]
     mekf_sun_sigma: float = 0.0   # MEKF: sun-sensor direction error, 1σ [rad]
     mekf_mag_sigma: float = 0.0   # MEKF: magnetometer direction error per axis, 1σ [rad]
+    cal_mag_dT: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Magnetometer correction T − I, row by row: B = T (B_meas − cal_mag_b).  All zero: no correction
+    cal_mag_b: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Magnetometer hard-iron bias, removed before T [T]
+    cal_gyro_dC: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Gyro correction C − I, row by row: ω = C ω_meas (C = K⁻¹, scale factor and axes).  All zero: no correction
     field_model: FieldModelKind = FieldModelKind.IGRF   # Onboard reference field model
     igrf_nmax: int = 0   # Degree of the onboard IGRF (at most IGRF_NMAX)
     igrf_g: np.ndarray = field(default_factory=lambda: np.zeros(196))   # Schmidt semi-normalized g(n, m) at the epoch [nT]
@@ -348,12 +353,20 @@ class FswParams:
     ss_kp: float = 0.0   # Modes: SUN_SAFE precession gain [N·m]
     ss_spin: float = 0.0   # Modes: SUN_SAFE spin rate about the array normal [rad/s]
     ss_m_max: float = 0.0   # Modes: SUN_SAFE dipole limit [A·m²]
-    pt_kp: float = 0.0   # Modes: wheel pointing proportional gain [N·m]
-    pt_kd: float = 0.0   # Modes: wheel pointing derivative gain [N·m·s]
-    pt_dump: float = 0.0   # Modes: momentum-dump gain [1/s]
-    pt_m_max: float = 0.0   # Modes: momentum-dump dipole limit [A·m²]
-    pt_rate: float = 0.0   # Modes: proportional-term rate cap (as PD wheels) [rad/s]
+    wp_Kp: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Wheel pointing (WHEEL_POINTING law and the mode manager's pointing modes): proportional gain matrix, row by row [N·m/rad]
+    wp_Ki: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Wheel pointing: integral gain matrix, row by row [N·m/(rad·s)]
+    wp_Kd: np.ndarray = field(default_factory=lambda: np.zeros(9))   # Wheel pointing: derivative (rate) gain matrix, row by row [N·m·s/rad]
+    wp_p_limit: float = 0.0   # Wheel pointing: cap on the proportional torque, which limits the commanded slew rate [N·m]
+    wp_i_zone: float = 0.0   # Wheel pointing: errors at or above this are not summed (anti-windup) [rad]
+    wp_i_max: float = 0.0   # Wheel pointing: cap on the integral torque [N·m]
+    wp_tau_sat: float = 0.0   # Wheel pointing: a command above this saturates the wheels; the sum pauses (anti-windup) [N·m]
+    wp_dump: float = 0.0   # Wheel pointing: momentum-dump gain [1/s]
+    wp_m_max: float = 0.0   # Wheel pointing: momentum-dump dipole limit [A·m²]
+    wp_ff_gravity: bool = False   # Wheel pointing: cancel the predicted gravity-gradient torque
+    wp_ff_dipole: bool = False   # Wheel pointing: cancel the torque on the estimated residual dipole
+    wp_dipole_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Wheel pointing: residual dipole measured in ground test, body axes [A·m²]
     cal_kd: float = 0.0   # Modes: calibration-maneuver rate-tracking gain [N·m·s]
+    cal_kp: float = 0.0   # Modes: calibration-maneuver attitude-tracking gain [N·m/rad]
     cal_rate: float = 0.0   # Modes: calibration-maneuver rate amplitude [rad/s]
     cal_period: float = 0.0   # Modes: calibration-maneuver base period [s]
     slew_rate: float = 0.0   # Guidance: slew rate limit [rad/s]
@@ -392,6 +405,9 @@ class FswParams:
             *self.mekf_R_star,
             self.mekf_sun_sigma,
             self.mekf_mag_sigma,
+            *self.cal_mag_dT,
+            *self.cal_mag_b,
+            *self.cal_gyro_dC,
             int(self.field_model),
             self.igrf_nmax,
             *self.igrf_g,
@@ -433,12 +449,20 @@ class FswParams:
             self.ss_kp,
             self.ss_spin,
             self.ss_m_max,
-            self.pt_kp,
-            self.pt_kd,
-            self.pt_dump,
-            self.pt_m_max,
-            self.pt_rate,
+            *self.wp_Kp,
+            *self.wp_Ki,
+            *self.wp_Kd,
+            self.wp_p_limit,
+            self.wp_i_zone,
+            self.wp_i_max,
+            self.wp_tau_sat,
+            self.wp_dump,
+            self.wp_m_max,
+            self.wp_ff_gravity,
+            self.wp_ff_dipole,
+            *self.wp_dipole_est,
             self.cal_kd,
+            self.cal_kp,
             self.cal_rate,
             self.cal_period,
             self.slew_rate,
@@ -480,68 +504,79 @@ class FswParams:
             mekf_R_star=np.array(v[42:51]),
             mekf_sun_sigma=v[51],
             mekf_mag_sigma=v[52],
-            field_model=FieldModelKind(v[53]),
-            igrf_nmax=v[54],
-            igrf_g=np.array(v[55:251]),
-            igrf_h=np.array(v[251:447]),
-            control=ControlLawKind(v[447]),
-            ctrl_kp=v[448],
-            ctrl_kd=v[449],
-            ctrl_gain=v[450],
-            ctrl_m_max=v[451],
-            ctrl_rate=v[452],
-            ctrl_period=v[453],
-            ctrl_spin=v[454],
-            n_rods=v[455],
-            rod_axes=np.array(v[456:474]),
-            rod_m_max=np.array(v[474:480]),
-            wheel_tau_max=np.array(v[480:486]),
-            wheel_h_max=np.array(v[486:492]),
-            modes_enabled=v[492],
-            initial_system_mode=SystemMode(v[493]),
-            initial_adcs_mode=AdcsMode(v[494]),
-            array_axis=np.array(v[495:498]),
-            payload_axis=np.array(v[498:501]),
-            payload_track_axis=np.array(v[501:504]),
-            has_star_tracker=v[504],
-            star_axis=np.array(v[505:508]),
-            star_sun_excl=v[508],
-            star_earth_excl=v[509],
-            payload_sun_excl=v[510],
-            detumble_exit_rate=v[511],
-            detumble_exit_time=v[512],
-            detumble_entry_rate=v[513],
-            soc_safe=v[514],
-            soc_charge=v[515],
-            soc_resume=v[516],
-            soc_imaging=v[517],
-            bdot_gain=v[518],
-            bdot_m_max=v[519],
-            ss_gain=v[520],
-            ss_kp=v[521],
-            ss_spin=v[522],
-            ss_m_max=v[523],
-            pt_kp=v[524],
-            pt_kd=v[525],
-            pt_dump=v[526],
-            pt_m_max=v[527],
-            pt_rate=v[528],
-            cal_kd=v[529],
-            cal_rate=v[530],
-            cal_period=v[531],
-            slew_rate=v[532],
-            slew_accel=v[533],
-            max_off_nadir=v[534],
-            imaging_lead=v[535],
-            fdir_enabled=v[536],
-            fdir_imu_time=v[537],
-            fdir_mag_samples=v[538],
-            fdir_star_time=v[539],
-            fdir_wheel_time=v[540],
-            fdir_wheel_tol=v[541],
-            fdir_rate_limit=v[542],
-            fdir_pointing_limit=v[543],
-            fdir_pointing_time=v[544],
+            cal_mag_dT=np.array(v[53:62]),
+            cal_mag_b=np.array(v[62:65]),
+            cal_gyro_dC=np.array(v[65:74]),
+            field_model=FieldModelKind(v[74]),
+            igrf_nmax=v[75],
+            igrf_g=np.array(v[76:272]),
+            igrf_h=np.array(v[272:468]),
+            control=ControlLawKind(v[468]),
+            ctrl_kp=v[469],
+            ctrl_kd=v[470],
+            ctrl_gain=v[471],
+            ctrl_m_max=v[472],
+            ctrl_rate=v[473],
+            ctrl_period=v[474],
+            ctrl_spin=v[475],
+            n_rods=v[476],
+            rod_axes=np.array(v[477:495]),
+            rod_m_max=np.array(v[495:501]),
+            wheel_tau_max=np.array(v[501:507]),
+            wheel_h_max=np.array(v[507:513]),
+            modes_enabled=v[513],
+            initial_system_mode=SystemMode(v[514]),
+            initial_adcs_mode=AdcsMode(v[515]),
+            array_axis=np.array(v[516:519]),
+            payload_axis=np.array(v[519:522]),
+            payload_track_axis=np.array(v[522:525]),
+            has_star_tracker=v[525],
+            star_axis=np.array(v[526:529]),
+            star_sun_excl=v[529],
+            star_earth_excl=v[530],
+            payload_sun_excl=v[531],
+            detumble_exit_rate=v[532],
+            detumble_exit_time=v[533],
+            detumble_entry_rate=v[534],
+            soc_safe=v[535],
+            soc_charge=v[536],
+            soc_resume=v[537],
+            soc_imaging=v[538],
+            bdot_gain=v[539],
+            bdot_m_max=v[540],
+            ss_gain=v[541],
+            ss_kp=v[542],
+            ss_spin=v[543],
+            ss_m_max=v[544],
+            wp_Kp=np.array(v[545:554]),
+            wp_Ki=np.array(v[554:563]),
+            wp_Kd=np.array(v[563:572]),
+            wp_p_limit=v[572],
+            wp_i_zone=v[573],
+            wp_i_max=v[574],
+            wp_tau_sat=v[575],
+            wp_dump=v[576],
+            wp_m_max=v[577],
+            wp_ff_gravity=v[578],
+            wp_ff_dipole=v[579],
+            wp_dipole_est=np.array(v[580:583]),
+            cal_kd=v[583],
+            cal_kp=v[584],
+            cal_rate=v[585],
+            cal_period=v[586],
+            slew_rate=v[587],
+            slew_accel=v[588],
+            max_off_nadir=v[589],
+            imaging_lead=v[590],
+            fdir_enabled=v[591],
+            fdir_imu_time=v[592],
+            fdir_mag_samples=v[593],
+            fdir_star_time=v[594],
+            fdir_wheel_time=v[595],
+            fdir_wheel_tol=v[596],
+            fdir_rate_limit=v[597],
+            fdir_pointing_limit=v[598],
+            fdir_pointing_time=v[599],
         )
 
 
@@ -749,14 +784,14 @@ class ActuatorCommand:
         )
 
 
-_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddBBBdddddddddd????????????BBBBBBBBBBBBBBB')
+_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddBBBdddddddddddddddd????????????BBBBBBBBBBBBBBB')
 
 
 @dataclass
 class Telemetry:
     """What the flight software believes, and where each belief came from."""
     MSG_ID: ClassVar[int] = 4
-    WIRE_SIZE: ClassVar[int] = 394
+    WIRE_SIZE: ClassVar[int] = 442
 
     q_est: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Estimated attitude, body to ECI, [x y z w]
     omega_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Estimated body rate [rad/s]
@@ -774,6 +809,8 @@ class Telemetry:
     q_ref: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Guidance reference attitude, body to ECI, [x y z w]
     omega_ref: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Guidance reference rate, reference axes (body axes once the reference is tracked) [rad/s]
     pointing_error: float = 0.0   # Angle between the estimated attitude and the reference [rad]
+    tau_int: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Wheel pointing: integral torque this step, body axes (zero for other laws) [N·m]
+    tau_ff: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Wheel pointing: disturbance feedforward torque this step, body axes [N·m]
     star_sun_margin: float = 0.0   # Predicted Sun angle from the star-tracker boresight minus its keep-out [rad]
     star_earth_margin: float = 0.0   # Predicted Earth-limb angle from the star-tracker boresight minus its keep-out [rad]
     payload_on: bool = False   # Payload powered
@@ -803,6 +840,8 @@ class Telemetry:
             *self.q_ref,
             *self.omega_ref,
             self.pointing_error,
+            *self.tau_int,
+            *self.tau_ff,
             self.star_sun_margin,
             self.star_earth_margin,
             self.payload_on,
@@ -835,14 +874,16 @@ class Telemetry:
             q_ref=np.array(v[42:46]),
             omega_ref=np.array(v[46:49]),
             pointing_error=v[49],
-            star_sun_margin=v[50],
-            star_earth_margin=v[51],
-            payload_on=v[52],
-            unit_failed=np.array(v[53:64], dtype=bool),
-            cmd_last_seq=v[64],
-            cmd_last_status=CommandStatus(v[65]),
-            queue_depth=v[66],
-            event_kind=np.array(v[67:71], dtype=int),
-            event_arg=np.array(v[71:75], dtype=int),
-            event_detail=np.array(v[75:79], dtype=int),
+            tau_int=np.array(v[50:53]),
+            tau_ff=np.array(v[53:56]),
+            star_sun_margin=v[56],
+            star_earth_margin=v[57],
+            payload_on=v[58],
+            unit_failed=np.array(v[59:70], dtype=bool),
+            cmd_last_seq=v[70],
+            cmd_last_status=CommandStatus(v[71]),
+            queue_depth=v[72],
+            event_kind=np.array(v[73:77], dtype=int),
+            event_arg=np.array(v[77:81], dtype=int),
+            event_detail=np.array(v[81:85], dtype=int),
         )
