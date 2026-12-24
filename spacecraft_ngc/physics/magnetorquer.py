@@ -77,9 +77,9 @@ class MagnetorquerAssembly:
     """
     The rods mounted on the spacecraft.
 
-    The assembly is configuration only: `realize` turns a requested dipole into
-    the dipole the rods can actually produce, without storing any command, so
-    one assembly can be shared by concurrent simulation runs.
+    The assembly is configuration only: `deliver` turns the flight software's per-rod
+    commands into the dipoles the rods actually produce, without storing any command,
+    so one assembly can be shared by concurrent simulation runs.
     """
 
     def __init__(self, rods: list[TorqueRod] = None):
@@ -95,26 +95,19 @@ class MagnetorquerAssembly:
     def clear(self):
         self.rods.clear()
 
-    def rod_dipoles(self, m_desired: np.ndarray) -> list[np.ndarray]:
-        """
-        Dipole (A·m², body frame) each rod produces when the assembly is asked for m_desired.
+    @property
+    def axes(self) -> np.ndarray:
+        """n × 3 matrix of rod dipole axes (body frame)."""
+        return np.array([rod.axis_body for rod in self.rods]) if self.rods else np.zeros((0, 3))
 
-        Each rod drives along its own axis with the projection of m_desired onto
-        that axis, saturated at its m_max; cross-axis coupling is ignored.
+    def deliver(self, commanded: np.ndarray) -> list[np.ndarray]:
         """
-        dipoles = []
-        for rod in self.rods:
-            fraction = np.dot(m_desired, rod.axis_body) / rod.m_max if rod.m_max > 0 else 0.0
-            fraction = float(np.clip(fraction, -1.0, 1.0))
-            dipoles.append(rod.m_max * fraction * rod.axis_body)
-        return dipoles
-
-    def realize(self, m_desired: np.ndarray) -> np.ndarray:
-        """Total dipole the rods actually produce (what the request becomes after saturation)."""
-        m_total = np.zeros(3)
-        for m in self.rod_dipoles(m_desired):
-            m_total += m
-        return m_total
+        Dipole (A·m², body frame) each rod produces for the flight software's per-rod
+        command (A·m² along its axis), limited to its m_max.  The flight software
+        allocates (fsw/allocation.py); the hardware only saturates.
+        """
+        return [float(np.clip(d, -rod.m_max, rod.m_max)) * rod.axis_body
+                for rod, d in zip(self.rods, commanded)]
 
 
 # ---------------------------------------------------------------------------

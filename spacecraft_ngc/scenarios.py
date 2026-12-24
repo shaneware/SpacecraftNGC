@@ -8,6 +8,11 @@ ConOps into initial conditions.  `Scenario.from_dict(json.load(f))` parses it;
 placement come from `base`; the scenario overrides what it names, and a
 scenario that names a `bus` preset replaces the bus).
 
+A scenario can also name a hardware `layout` (layouts.py: sensors, array, payload,
+actuators), inject `faults` (faults.py, by key, with their parameters), and fly
+`mission` phases [first, last] under the mode manager and ground operations
+(ops/phases.py), which then set the initial state and the duration.
+
 To add a scenario: append a Scenario to SCENARIOS.  Unknown keys in a dict are
 rejected so a typo cannot silently fall back to a default.
 """
@@ -20,7 +25,9 @@ from .control.laws import CONTROL_LAWS
 from .estimation import ESTIMATORS
 from .buses import BUS_PRESETS, bus_preset
 from .catalog import datasheet
+from .faults import FAULTS_BY_KEY, fault
 from .fidelity import FIDELITIES
+from .layouts import LAYOUTS, apply_layout
 from .mission import REFERENCE_MISSION, sun_synchronous_inclination
 from .physics.disturbances import DISTURBANCE_KEYS
 from .physics.orbit import OrbitalElements
@@ -52,6 +59,9 @@ class Scenario:
     disturbances: list = None                     # disturbance keys; None = all of them
     duration_s: float = 5400.0
     dt_out: float = 2.0
+    layout: str = None                            # a LAYOUTS name; None keeps the current hardware
+    faults: dict = field(default_factory=dict)    # fault key -> {field: value}, e.g. {'gyro_failure': {'start_s': 600}}
+    mission: list = None                          # [first, last] mission phases; None = one control law
 
     def __post_init__(self):
         if self.control not in _LAWS:
@@ -68,6 +78,17 @@ class Scenario:
         unknown = set(self.disturbances or ()) - set(DISTURBANCE_KEYS)
         if unknown:
             raise ValueError(f"unknown disturbance(s) {sorted(unknown)}")
+        if self.layout is not None and self.layout not in LAYOUTS:
+            raise ValueError(f"unknown layout '{self.layout}'")
+        for key, kw in self.faults.items():
+            if key not in FAULTS_BY_KEY:
+                raise ValueError(f"unknown fault '{key}'")
+            _check_keys(FAULTS_BY_KEY[key], kw)
+        if self.mission is not None:
+            from .ops.phases import PHASES
+            first, last = self.mission
+            if not 1 <= first <= last <= len(PHASES):
+                raise ValueError(f"mission phases must satisfy 1 ≤ first ≤ last ≤ {len(PHASES)}")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -95,13 +116,20 @@ class Scenario:
             out.append(replace(s, **overrides))
         return tuple(out)
 
+    def injected_faults(self) -> tuple:
+        return tuple(fault(key, **kw) for key, kw in self.faults.items())
+
     def to_config(self, base):
         """The SimConfig this scenario describes, on the spacecraft in `base`."""
+        if self.bus:
+            base = replace(base, spacecraft=bus_preset(self.bus))
+        if self.layout:
+            base = apply_layout(base, self.layout)          # sensors, array, payload, rods, wheels
         sensors = self.apply_sensors(base.sensors)
-        wheels = WheelAssembly(default_wheels()) if self.wheels else WheelAssembly()
-        return replace(
+        wheels = (base.wheels if self.layout else
+                  WheelAssembly(default_wheels()) if self.wheels else WheelAssembly())
+        cfg = replace(
             base,
-            spacecraft=bus_preset(self.bus) if self.bus else base.spacecraft,
             epoch_jd=self.epoch_jd,
             disturbances=DISTURBANCE_KEYS if self.disturbances is None else tuple(self.disturbances),
             control=self.control_law(), estimator=self.state_estimator(),
@@ -114,7 +142,12 @@ class Scenario:
             sensors=tuple(sensors),
             orbital_elements=replace(base.orbital_elements, **self.orbit),
             duration_s=self.duration_s, dt_out=self.dt_out,
+            faults=self.injected_faults(),
         )
+        if self.mission is not None:
+            from .ops.phases import mission_config
+            cfg = mission_config(cfg, *self.mission)
+        return cfg
 
 
 def _check_keys(cls, d: dict):
@@ -229,6 +262,32 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         'works, just far slower.  Sizing actuators to the bus is an ADCS design task.',
         control='bdot', omega0_rad_s=[0.02, -0.02, 0.02], bus='ESPA-class microsat',
         orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, duration_s=10800.0, dt_out=10.0),
+    Scenario(
+        f'{_REF.name} mission: separation to first image',
+        'The whole ConOps on the flight layout, flown by the mode manager and a ground team: '
+        'detumble from a 5 °/s tip-off, sun-safe until the battery charges, commissioning and '
+        'gyro calibration, nominal nadir pointing, then one imaging pass planned at a ground '
+        'contact.  About 6 orbits (several minutes to run).  Open Modes & Operations: the mode '
+        'timeline, the battery, the contacts, and the operations log.',
+        estimator='mekf', layout='RefSat-6 flight layout', mission=[1, 5], omega0_rad_s=TIPOFF,
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus),
+    Scenario(
+        f'{_REF.name} mission: one imaging pass',
+        'Phase 5 alone: from nadir pointing, the ground plans a window at the next contact '
+        'and uplinks a time-tagged IMAGE_TARGET.  The spacecraft slews 180 s before the window, '
+        'tracks the site while the payload is on, and returns to nadir.  Pointing error while '
+        'imaging is the ADCS-002 number.',
+        estimator='mekf', layout='RefSat-6 flight layout', mission=[5, 5],
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus),
+    Scenario(
+        f'{_REF.name} mission: a wheel seizes in nadir pointing',
+        'Phase 4 with wheel 1 seizing after 10 minutes.  FDIR sees the wheel off its command, '
+        'isolates it and goes SAFE: two wheels cannot control three axes.  Safe mode spins the '
+        'other wheels down with the rods and points the array at the Sun.  At the next contact '
+        'the ground reads the event log and holds the recovery: two wheels cannot leave SAFE.',
+        estimator='mekf', layout='RefSat-6 flight layout', mission=[4, 4],
+        faults={'wheel_failure': {'start_s': 600.0}},
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus),
     Scenario(
         'ConOps quick look (perfect knowledge)',
         'Quick fidelity, ideal knowledge: a fast first answer to "how long does detumbling '

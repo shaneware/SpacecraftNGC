@@ -1,5 +1,6 @@
 // The flight software: estimator + control law behind the message interface.
-// Mirrors spacecraft_ngc/fsw/runtime.py (PythonFsw).
+// Mirrors spacecraft_ngc/fsw/runtime.py (PythonFsw) and, with modes_enabled, the mode
+// manager of spacecraft_ngc/fsw/flight.py (ModeFsw).
 //
 // Life cycle, as on a flight computer:
 //   init(FswParams)   once: validate and load the parameter table
@@ -13,10 +14,12 @@
 //     same outputs, so a Python run can be replayed into it and compared step by step.
 #pragma once
 
+#include "ngc/allocation.hpp"
 #include "ngc/control_laws.hpp"
 #include "ngc/estimators.hpp"
 #include "ngc/geomagnetic.hpp"
 #include "ngc/messages.hpp"
+#include "ngc/modes.hpp"
 
 namespace ngc {
 
@@ -41,12 +44,16 @@ public:
 
 private:
     Knowledge estimate(const SensorFrame& frame);
+    void step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
+                     ActuatorCommand& actuators);
 
     FswParams params_{};
     OnboardField field_;
     RateFromGyro rate_from_gyro_;
     MekfEstimator mekf_;
     Controller controller_;
+    Actuators actuators_;
+    ModeManager modes_;   // holds pointers to params_ and field_: another reason Fsw is not copyable
 };
 
 }  // namespace ngc

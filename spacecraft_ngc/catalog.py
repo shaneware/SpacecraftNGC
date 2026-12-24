@@ -27,7 +27,7 @@ class Spec:
 @dataclass(frozen=True)
 class Datasheet:
     product: str           # "Vendor Model", shown to the user
-    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'wheel' | 'torque_rod'
+    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'css' | 'wheel' | 'torque_rod'
     specs: dict = field(default_factory=dict)   # key -> Spec
     summary: str = ''
 
@@ -54,6 +54,7 @@ ADI_ADIS16505_PDF = 'https://www.analog.com/media/en/technical-documentation/dat
 ADI_ADIS16501_PDF = 'https://www.analog.com/media/en/technical-documentation/data-sheets/adis16501.pdf'
 AERO_VISTA_CAL = 'https://gi.copernicus.org/articles/12/201/2023/'
 NSS_ROD = 'https://www.cubesatshop.com/wp-content/uploads/2016/06/NewSpace-Magnetorquer-Rod_7b.pdf'
+CSS_CLASS = 'class-typical coarse sun sensor performance (photodiodes with cosine response); no single product'
 
 
 DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
@@ -104,6 +105,15 @@ DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
             'accuracy_deg': Spec(0.1, '° RMS', NSS_SUN, 'over field of view'),
             'fov_deg': Spec(140.0, '° full cone', NSS_SUN, 'column assignment ambiguous in sheet', verified=False),
             'update_rate_hz': Spec(5.0, 'Hz', NSS_SUN, 'typical'),
+        }),
+    Datasheet(
+        product='Generic coarse sun sensors (one per face)', kind='css',
+        summary='Six photodiodes, one per face, with cosine response: the Sun direction from any attitude, '
+                'to a few degrees.  Earth albedo, which adds error on real units, is not modeled.',
+        specs={
+            'accuracy_deg': Spec(3.0, '° 1σ', CSS_CLASS, 'without albedo; real units 1–5°', verified=False),
+            'update_rate_hz': Spec(10.0, 'Hz', CSS_CLASS, 'analog, sampled by the flight computer',
+                                   verified=False),
         }),
     Datasheet(
         product='Blue Canyon Technologies RWP050', kind='wheel',

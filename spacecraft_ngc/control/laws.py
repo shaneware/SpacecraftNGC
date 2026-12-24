@@ -23,7 +23,7 @@ import numpy as np
 
 from ..fsw.messages import ActuatorCommand
 from ..params import param
-from ..utils.quaternions import quat_conj, quat_mult, quat_normalize
+from ..utils.quaternions import quat_conj, quat_mult, quat_normalize, quat_rotate_inv
 from .bdot import BdotController
 from .pd_controller import PDController
 
@@ -36,7 +36,10 @@ class ControlInputs:
     B_body:  np.ndarray   # field estimate (T)
     h_wheels_body: np.ndarray  # stored wheel momentum, body frame (N·m·s); wheel tachometers
     dt:      float        # control period (s)
-    q_target: np.ndarray  # commanded attitude (body → ECI)
+    q_target: np.ndarray  # commanded attitude (body → ECI): the guidance reference in modes
+    omega_ref: np.ndarray = None      # reference rate, reference axes (rad/s); None = 0
+    omega_dot_ref: np.ndarray = None  # reference acceleration, reference axes (rad/s²); None = 0
+    sun_body: np.ndarray = None       # Sun direction, body axes, from the sun sensors; None = not seen
 
 
 ControlStep = Callable[[ControlInputs], ActuatorCommand]
@@ -159,6 +162,15 @@ class PDWheels(ControlLaw):
     The last torque term cancels gyroscopic coupling.  The dump dipole gives an
     external torque −k_dump·h⊥ that bleeds stored wheel momentum.
 
+    With guidance (fsw/guidance.py) the target moves: the law then tracks the reference
+    rate and adds the torque the reference's acceleration needs (feedforward):
+
+      τ_wheels = −sat(Kp·q_e,vec) − Kd·(ω − ω_ref) + I·ω̇_ref + ω × (I·ω + h_wheels)
+
+    with ω_ref and ω̇_ref rotated from reference axes into body axes.  Feedforward
+    supplies the torque a slew needs before any error builds up, so the feedback terms
+    only correct what the model got wrong.
+
     sat() caps the proportional term at Kd·ω_max, so a large error produces a
     steady slew at ω_max instead of a fast spin.  This keeps the rate below the
     star tracker's smear limit, so it keeps its fix while slewing.
@@ -183,7 +195,13 @@ class PDWheels(ControlLaw):
             if q_e[3] < 0:
                 q_e = -q_e
             w, h = inputs.omega, inputs.h_wheels_body
-            tau = -_clip_norm(self.kp * q_e[:3], p_limit) - self.kd * w + np.cross(w, I @ w + h)
+            if inputs.omega_ref is None:
+                tau = -_clip_norm(self.kp * q_e[:3], p_limit) - self.kd * w + np.cross(w, I @ w + h)
+            else:
+                w_ref = quat_rotate_inv(q_e, inputs.omega_ref)          # reference axes → body axes
+                w_dot_ref = quat_rotate_inv(q_e, inputs.omega_dot_ref)
+                tau = (-_clip_norm(self.kp * q_e[:3], p_limit) - self.kd * (w - w_ref) + I @ w_dot_ref
+                       + np.cross(w, I @ w + h))
             B2 = np.dot(inputs.B_body, inputs.B_body)
             dump = self.k_dump * np.cross(h, inputs.B_body) / B2 if B2 > 1e-20 else np.zeros(3)
             return ActuatorCommand(dipole=_clip_norm(dump, self.m_max), wheel_torque=tau)
@@ -236,5 +254,63 @@ class CalibrationManeuver(ControlLaw):
         return None          # a maneuver, not a regulator: nothing settles
 
 
+@dataclass(frozen=True)
+class SunSafeSpin(ControlLaw):
+    """
+    Sun-safe with magnetorquers only: spin about the array normal A and precess the spin
+    axis to the Sun.  Needs the magnetometer and sun sensors; no gyro, no wheels, no
+    attitude estimate.
+
+      m = −k (Ḃ − B × ω* A)  +  B × τ_p / |B|²,     τ_p = Kp (ŝ − (ŝ·A) A)
+
+    First term: B-dot measured against the field rotation the target spin would cause.
+    With ω = ω*·A the body-frame field changes as Ḃ = B × ω, so the term vanishes at the
+    target spin and damps every other motion, nutation included.
+    Second term: a torque toward the Sun, perpendicular to the spin axis.  A torque on a
+    spinning body turns its angular momentum H in the direction of the torque
+    (dH/dt = τ), so the spin axis moves toward the Sun at |τ_p|/H.
+
+    Spin gives gyroscopic stiffness: in eclipse, with no Sun to steer by, the axis stays
+    fixed in space, so the array faces the Sun again at eclipse exit.  A is the major
+    inertia axis, where a spin is stable even with energy dissipation.
+    """
+    key = 'sun_safe'
+    label = 'Sun-safe spin (magnetorquers only)'
+    topic = 'sun_safe'
+
+    gain: float = param(1e5, 'Sun-safe spin B-dot gain (A·m²·s/T)')
+    kp: float = param(1e-5, 'Precession gain Kp (N·m)')
+    spin_deg_s: float = param(3.0, 'Spin rate about the array normal (°/s)')
+    m_max: float = param(0.2, 'Sun-safe m_max (A·m²)')
+
+    def start(self, cfg) -> ControlStep:
+        A = np.asarray(cfg.solar_panel_normals[0], float)
+        return sun_safe_step(A, self.gain, self.kp, np.radians(self.spin_deg_s), self.m_max)
+
+    def settling_time(self, t, omega_hist, angle_err_hist):
+        return None
+
+
+def sun_safe_step(A, gain, kp, spin, m_max) -> ControlStep:
+    """The sun-safe law as a step function (shared with the mode manager, fsw/flight.py)."""
+    A = A / np.linalg.norm(A)
+    prev = [None]
+
+    def step(inputs: ControlInputs) -> ActuatorCommand:
+        B = inputs.B_body
+        b_prev, prev[0] = prev[0], B.copy()
+        B2 = np.dot(B, B)
+        if b_prev is None or B2 < 1e-20:
+            return ActuatorCommand()
+        bdot = (B - b_prev) / inputs.dt
+        m = -gain * (bdot - np.cross(B, spin * A))
+        if inputs.sun_body is not None:
+            s = inputs.sun_body / np.linalg.norm(inputs.sun_body)
+            tau = kp * (s - np.dot(s, A) * A)
+            m = m + np.cross(B, tau) / B2
+        return ActuatorCommand(dipole=_clip_norm(m, m_max))
+    return step
+
+
 CONTROL_LAWS: tuple[type[ControlLaw], ...] = (FreeTumble, BdotDetumble, GyroRateDamping,
-                                               PDPointing, PDWheels, CalibrationManeuver)
+                                               PDPointing, PDWheels, CalibrationManeuver, SunSafeSpin)

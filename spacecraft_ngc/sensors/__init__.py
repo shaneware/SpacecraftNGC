@@ -13,9 +13,9 @@ from ..physics.magnetorquer import FACE_NORMALS
 from .base import Mount, Reading, Sensor, SensorRun, Truth
 from .imu import IMU
 from .magnetometer import Magnetometer
-from .optical import StarTracker, SunSensor
+from .optical import CoarseSunSensors, StarTracker, SunSensor
 
-SENSOR_TYPES: tuple[type[Sensor], ...] = (IMU, Magnetometer, StarTracker, SunSensor)
+SENSOR_TYPES: tuple[type[Sensor], ...] = (IMU, Magnetometer, StarTracker, SunSensor, CoarseSunSensors)
 
 
 def face_mount(face: str, lengths: tuple) -> Mount:
@@ -51,6 +51,6 @@ def ideal_sensors() -> tuple:
     )
 
 
-__all__ = ['IMU', 'Magnetometer', 'StarTracker', 'SunSensor', 'Sensor', 'SensorRun', 'Mount',
+__all__ = ['IMU', 'Magnetometer', 'StarTracker', 'SunSensor', 'CoarseSunSensors', 'Sensor', 'SensorRun', 'Mount',
            'Reading', 'Truth', 'SENSOR_TYPES', 'face_mount', 'default_sensors', 'ideal_sensors',
            'products_of']

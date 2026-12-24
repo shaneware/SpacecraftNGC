@@ -23,6 +23,11 @@ MAX_WHEELS = { value = 6, doc = "Most reaction wheels the interface can carry" }
 WHEEL_AXES = { value = 18, doc = "3 × MAX_WHEELS: one spin axis (x y z) per wheel" }
 IGRF_NMAX = { value = 13, doc = "Highest degree of the onboard geomagnetic model" }
 IGRF_COEFFS = { value = 196, doc = "(IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m" }
+MAX_RODS = { value = 6, doc = "Most magnetorquer rods the interface can carry" }
+ROD_AXES = { value = 18, doc = "3 × MAX_RODS: one dipole axis (x y z) per rod" }
+UNITS = { value = 11, doc = "Units the flight software tracks the health of: one per value of Unit" }
+EVENTS = { value = 4, doc = "Event slots in one Telemetry message" }
+COMMAND_QUEUE = { value = 16, doc = "Time-tagged commands the flight software can hold" }
 
 [enums.KnowledgeSource]
 doc = "Where an estimated quantity came from"
@@ -42,6 +47,7 @@ values = [
   ["MEKF_SUN", "MEKF: sun sensor update"],
   ["MEKF_MAG", "MEKF: magnetometer only"],
   ["MEKF_GYRO", "MEKF: gyro propagation only"],
+  ["MODEL_FIELD", "onboard field model at the estimated attitude"],
 ]
 
 [enums.EstimatorKind]
@@ -75,6 +81,113 @@ values = [
   ["PD_MAGNETIC", "PD pointing, magnetorquers"],
   ["PD_WHEELS", "PD pointing, reaction wheels, magnetic momentum dumping"],
   ["CAL_MANEUVER", "calibration maneuver, reaction wheels"],
+  ["SUN_SAFE", "sun-safe spin, magnetorquers only"],
+]
+
+[enums.SystemMode]
+doc = "Spacecraft-level mode: which ADCS modes are allowed and whether the payload may be powered"
+values = [
+  ["SAFE", "safe"],
+  ["COMMISSIONING", "commissioning"],
+  ["NOMINAL", "nominal"],
+]
+
+[enums.AdcsMode]
+doc = "What the attitude control system is doing"
+values = [
+  ["DIRECT", "direct: one control law, no mode manager"],
+  ["DETUMBLE", "detumble"],
+  ["SUN_SAFE", "sun-safe"],
+  ["SUN_POINT", "sun-point"],
+  ["NADIR", "nadir"],
+  ["TARGET", "ground target"],
+  ["CALIBRATION", "calibration maneuver"],
+  ["INERTIAL", "inertial hold"],
+]
+
+[enums.Opcode]
+doc = "Ground command type.  Arguments travel in GroundCommand: exec_time, system_mode, adcs_mode and arg[4]"
+values = [
+  ["NONE", "no command"],
+  ["SET_SYSTEM_MODE", "set the system mode (system_mode)"],
+  ["SET_ADCS_MODE", "set the ADCS mode (adcs_mode)"],
+  ["IMAGE_TARGET", "image a ground target: arg = latitude (°), longitude (°), altitude (m), imaging duration (s)"],
+  ["START_CALIBRATION", "run the calibration maneuver: arg[0] = duration (s)"],
+  ["SET_INERTIAL_TARGET", "hold an inertial attitude: arg = quaternion, body to ECI, [x y z w]"],
+  ["CLEAR_FAULTS", "clear every latched fault and return isolated units to use"],
+]
+
+[enums.CommandStatus]
+doc = "What the flight software did with a command"
+values = [
+  ["NONE", "none yet"],
+  ["ACCEPTED", "accepted into the queue"],
+  ["EXECUTED", "executed"],
+  ["REJECTED_QUEUE_FULL", "rejected: queue full"],
+  ["REJECTED_IN_PAST", "rejected: execution time already passed"],
+  ["REJECTED_BAD_ARGUMENT", "rejected: argument out of range"],
+  ["SKIPPED_NOT_ALLOWED", "skipped: not allowed in this mode"],
+  ["SKIPPED_LOW_POWER", "skipped: battery too low"],
+  ["SKIPPED_NO_STAR_TRACKER", "skipped: star tracker not available"],
+  ["SKIPPED_OUT_OF_REACH", "skipped: target beyond the off-nadir limit"],
+  ["SKIPPED_KEEP_OUT", "skipped: attitude would violate a keep-out constraint"],
+]
+
+[enums.Unit]
+doc = "Sensors and actuators whose health the flight software tracks; index into Telemetry.unit_failed"
+values = [
+  ["IMU", "IMU"],
+  ["MAGNETOMETER", "magnetometer"],
+  ["STAR_TRACKER", "star tracker"],
+  ["CSS", "coarse sun sensors"],
+  ["SUN_SENSOR", "fine sun sensor"],
+  ["WHEEL_1", "wheel 1"],
+  ["WHEEL_2", "wheel 2"],
+  ["WHEEL_3", "wheel 3"],
+  ["WHEEL_4", "wheel 4"],
+  ["WHEEL_5", "wheel 5"],
+  ["WHEEL_6", "wheel 6"],
+]
+
+[enums.Monitor]
+doc = "Fault-detection monitors"
+values = [
+  ["IMU_NO_DATA", "IMU gives no data"],
+  ["MAG_FROZEN", "magnetometer output frozen"],
+  ["STAR_NO_SOLUTION", "star tracker has no solution while predicted clear"],
+  ["WHEEL_MISMATCH", "wheel momentum does not follow the motor command"],
+  ["RATE_LIMIT", "body rate above the pointing-mode limit"],
+  ["POINTING_ERROR", "pointing error above the limit"],
+  ["LOW_POWER", "battery below the safe threshold"],
+]
+
+[enums.Reason]
+doc = "Why a mode changed"
+values = [
+  ["NONE", "-"],
+  ["BOOT", "boot"],
+  ["RATE_LOW", "rate below the detumble exit threshold"],
+  ["RATE_HIGH", "rate above the detumble entry threshold"],
+  ["GROUND_COMMAND", "ground command"],
+  ["FAULT", "fault"],
+  ["LOW_POWER", "battery low"],
+  ["POWER_RECOVERED", "battery recovered"],
+  ["IMAGING_START", "imaging window"],
+  ["IMAGING_END", "imaging window ended"],
+  ["CALIBRATION_END", "calibration maneuver ended"],
+  ["NOT_SUPPORTED", "required units unavailable"],
+]
+
+[enums.FswEvent]
+doc = "Events reported in Telemetry: kind, then arg and detail as noted"
+values = [
+  ["NONE", "none"],
+  ["SYSTEM_MODE", "system mode changed: arg = SystemMode, detail = Reason"],
+  ["ADCS_MODE", "ADCS mode changed: arg = AdcsMode, detail = Reason"],
+  ["COMMAND", "command handled: arg = cmd_seq, detail = CommandStatus"],
+  ["FAULT", "fault detected: arg = Monitor, detail = Unit"],
+  ["FAULTS_CLEARED", "faults cleared by ground command"],
+  ["PAYLOAD", "payload power switched: arg = 1 on, 0 off"],
 ]
 
 [enums.InitStatus]
@@ -85,6 +198,9 @@ values = [
   ["BAD_ENUM", "an enum byte outside its range"],
   ["TOO_MANY_WHEELS", "more wheels than MAX_WHEELS"],
   ["BAD_IGRF_DEGREE", "IGRF degree outside 1 to IGRF_NMAX"],
+  ["TOO_MANY_RODS", "more rods than MAX_RODS"],
+  ["BAD_LIMIT", "a limit, gain or threshold not positive where it must be"],
+  ["BAD_MODE", "the initial ADCS mode is not allowed in the initial system mode"],
 ]
 
 [[message]]
@@ -123,6 +239,57 @@ fields = [
   { name = "ctrl_m_max", type = "f64", unit = "A·m²", doc = "Dipole limit" },
   { name = "ctrl_rate", type = "f64", unit = "rad/s", doc = "Wheel PD slew-rate limit, or calibration-maneuver rate amplitude" },
   { name = "ctrl_period", type = "f64", unit = "s", doc = "Calibration-maneuver base period" },
+  { name = "ctrl_spin", type = "f64", unit = "rad/s", doc = "Sun-safe spin rate about the array normal" },
+  { name = "n_rods", type = "u8", unit = "-", doc = "Magnetorquer rods fitted" },
+  { name = "rod_axes", type = "f64", count = "ROD_AXES", unit = "-", doc = "Unit dipole axis of each rod, body axes, rod by rod" },
+  { name = "rod_m_max", type = "f64", count = "MAX_RODS", unit = "A·m²", doc = "Dipole limit of each rod" },
+  { name = "wheel_tau_max", type = "f64", count = "MAX_WHEELS", unit = "N·m", doc = "Motor torque limit of each wheel" },
+  { name = "wheel_h_max", type = "f64", count = "MAX_WHEELS", unit = "N·m·s", doc = "Momentum limit of each wheel" },
+  { name = "modes_enabled", type = "bool", doc = "Run the mode manager, guidance and FDIR; false runs the one control law in `control`" },
+  { name = "initial_system_mode", type = "SystemMode", doc = "System mode at boot (SAFE at separation; a later phase may start elsewhere)" },
+  { name = "initial_adcs_mode", type = "AdcsMode", doc = "ADCS mode at boot" },
+  { name = "array_axis", type = "f64", count = 3, unit = "-", doc = "Solar-array normal, body axes" },
+  { name = "payload_axis", type = "f64", count = 3, unit = "-", doc = "Imager boresight, body axes" },
+  { name = "payload_track_axis", type = "f64", count = 3, unit = "-", doc = "Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis" },
+  { name = "has_star_tracker", type = "bool", doc = "A star tracker is fitted" },
+  { name = "star_axis", type = "f64", count = 3, unit = "-", doc = "Star-tracker boresight, body axes" },
+  { name = "star_sun_excl", type = "f64", unit = "rad", doc = "Star-tracker Sun keep-out half-cone" },
+  { name = "star_earth_excl", type = "f64", unit = "rad", doc = "Star-tracker keep-out from the Earth limb" },
+  { name = "payload_sun_excl", type = "f64", unit = "rad", doc = "Imager Sun keep-out half-cone" },
+  { name = "detumble_exit_rate", type = "f64", unit = "rad/s", doc = "DETUMBLE → SUN_SAFE below this rate" },
+  { name = "detumble_exit_time", type = "f64", unit = "s", doc = "… held for this long" },
+  { name = "detumble_entry_rate", type = "f64", unit = "rad/s", doc = "SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin)" },
+  { name = "soc_safe", type = "f64", unit = "-", doc = "State of charge below which the spacecraft goes SAFE" },
+  { name = "soc_charge", type = "f64", unit = "-", doc = "Nominal NADIR → SUN_POINT below this state of charge" },
+  { name = "soc_resume", type = "f64", unit = "-", doc = "SUN_POINT → NADIR above this state of charge" },
+  { name = "soc_imaging", type = "f64", unit = "-", doc = "Imaging allowed at or above this state of charge" },
+  { name = "bdot_gain", type = "f64", unit = "A·m²·s/T", doc = "Modes: DETUMBLE B-dot gain" },
+  { name = "bdot_m_max", type = "f64", unit = "A·m²", doc = "Modes: DETUMBLE dipole limit" },
+  { name = "ss_gain", type = "f64", unit = "A·m²·s/T", doc = "Modes: SUN_SAFE spin B-dot gain" },
+  { name = "ss_kp", type = "f64", unit = "N·m", doc = "Modes: SUN_SAFE precession gain" },
+  { name = "ss_spin", type = "f64", unit = "rad/s", doc = "Modes: SUN_SAFE spin rate about the array normal" },
+  { name = "ss_m_max", type = "f64", unit = "A·m²", doc = "Modes: SUN_SAFE dipole limit" },
+  { name = "pt_kp", type = "f64", unit = "N·m", doc = "Modes: wheel pointing proportional gain" },
+  { name = "pt_kd", type = "f64", unit = "N·m·s", doc = "Modes: wheel pointing derivative gain" },
+  { name = "pt_dump", type = "f64", unit = "1/s", doc = "Modes: momentum-dump gain" },
+  { name = "pt_m_max", type = "f64", unit = "A·m²", doc = "Modes: momentum-dump dipole limit" },
+  { name = "pt_rate", type = "f64", unit = "rad/s", doc = "Modes: proportional-term rate cap (as PD wheels)" },
+  { name = "cal_kd", type = "f64", unit = "N·m·s", doc = "Modes: calibration-maneuver rate-tracking gain" },
+  { name = "cal_rate", type = "f64", unit = "rad/s", doc = "Modes: calibration-maneuver rate amplitude" },
+  { name = "cal_period", type = "f64", unit = "s", doc = "Modes: calibration-maneuver base period" },
+  { name = "slew_rate", type = "f64", unit = "rad/s", doc = "Guidance: slew rate limit" },
+  { name = "slew_accel", type = "f64", unit = "rad/s²", doc = "Guidance: slew acceleration limit" },
+  { name = "max_off_nadir", type = "f64", unit = "rad", doc = "Guidance: largest off-nadir angle for a ground target" },
+  { name = "imaging_lead", type = "f64", unit = "s", doc = "Guidance: slew time allowed before an imaging window starts" },
+  { name = "fdir_enabled", type = "bool", doc = "Run the fault monitors" },
+  { name = "fdir_imu_time", type = "f64", unit = "s", doc = "IMU without data for this long: failed" },
+  { name = "fdir_mag_samples", type = "u8", unit = "-", doc = "This many identical magnetometer samples in a row: frozen" },
+  { name = "fdir_star_time", type = "f64", unit = "s", doc = "Star tracker without a solution, while predicted clear, for this long: failed" },
+  { name = "fdir_wheel_time", type = "f64", unit = "s", doc = "Wheel momentum off its command for this long: failed" },
+  { name = "fdir_wheel_tol", type = "f64", unit = "N·m", doc = "Allowed difference between commanded and measured wheel torque" },
+  { name = "fdir_rate_limit", type = "f64", unit = "rad/s", doc = "Body-rate limit in wheel pointing modes" },
+  { name = "fdir_pointing_limit", type = "f64", unit = "rad", doc = "Pointing-error limit in wheel pointing modes" },
+  { name = "fdir_pointing_time", type = "f64", unit = "s", doc = "… exceeded for this long" },
 ]
 
 [[message]]
@@ -152,8 +319,12 @@ fields = [
   { name = "star_valid", type = "bool", doc = "Star tracker has an attitude solution" },
   { name = "star_fresh", type = "bool", doc = "A new star-tracker solution arrived since the last step" },
   { name = "star_q", type = "f64", count = 4, unit = "-", doc = "Measured attitude, body to ECI, [x y z w]" },
+  { name = "css_valid", type = "bool", doc = "Coarse sun sensors see the Sun (false in eclipse)" },
+  { name = "css_fresh", type = "bool", doc = "A new coarse-sun-sensor sample arrived since the last step" },
+  { name = "css_s", type = "f64", count = 3, unit = "-", doc = "Unit vector to the Sun from the coarse sun sensors, body axes" },
   { name = "n_wheels", type = "u8", unit = "-", doc = "Wheels fitted; only the first n_wheels entries of wheel_h are meaningful" },
   { name = "wheel_h", type = "f64", count = "MAX_WHEELS", unit = "N·m·s", doc = "Momentum of each wheel from its tachometer" },
+  { name = "eps_soc", type = "f64", unit = "-", doc = "Battery state of charge, 0 to 1, from the power system" },
   { name = "gnss_r", type = "f64", count = 3, unit = "m", doc = "Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here)" },
   { name = "gnss_v", type = "f64", count = 3, unit = "m/s", doc = "Velocity, ECI (true orbit, as gnss_r)" },
   { name = "sim_truth_q", type = "f64", count = 4, unit = "-", doc = "SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it" },
@@ -164,18 +335,29 @@ fields = [
 [[message]]
 name = "GroundCommand"
 id = 2
-doc = "What the ground (or onboard guidance, later) asks the flight software to do."
+doc = "The uplink: the radio's contact state, and at most one command per step.  In direct runs (no mode manager) q_target is the attitude to hold."
 fields = [
-  { name = "q_target", type = "f64", count = 4, unit = "-", doc = "Target attitude, body to ECI, [x y z w]" },
+  { name = "q_target", type = "f64", count = 4, unit = "-", doc = "Direct runs: target attitude, body to ECI, [x y z w]" },
+  { name = "in_contact", type = "bool", doc = "The receiver has lock on a ground station" },
+  { name = "has_command", type = "bool", doc = "This step carries a command" },
+  { name = "cmd_seq", type = "u8", unit = "-", doc = "Command sequence number, echoed in the acknowledgement" },
+  { name = "opcode", type = "Opcode", doc = "Command type" },
+  { name = "exec_time", type = "f64", unit = "s", doc = "When to execute, flight time; 0 = on receipt" },
+  { name = "system_mode", type = "SystemMode", doc = "SET_SYSTEM_MODE argument" },
+  { name = "adcs_mode", type = "AdcsMode", doc = "SET_ADCS_MODE argument" },
+  { name = "arg", type = "f64", count = 4, unit = "per opcode", doc = "Arguments, see Opcode" },
 ]
 
 [[message]]
 name = "ActuatorCommand"
 id = 3
-doc = "What the flight software asks of the actuators this step, body axes.  Hardware models allocate it to rods and wheels and apply their limits."
+doc = "What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits."
 fields = [
   { name = "dipole", type = "f64", count = 3, unit = "A·m²", doc = "Magnetic dipole requested from the magnetorquers" },
   { name = "wheel_torque", type = "f64", count = 3, unit = "N·m", doc = "Torque on the bus requested from the reaction wheels" },
+  { name = "rod_dipole", type = "f64", count = "MAX_RODS", unit = "A·m²", doc = "Dipole commanded from each rod along its axis (allocation of `dipole`)" },
+  { name = "wheel_motor_torque", type = "f64", count = "MAX_WHEELS", unit = "N·m", doc = "Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`)" },
+  { name = "payload_on", type = "bool", doc = "Payload power switch" },
 ]
 
 [[message]]
@@ -194,4 +376,19 @@ fields = [
   { name = "cov", type = "f64", count = 21, unit = "rad², rad²/s, rad²/s²", doc = "Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row" },
   { name = "nis", type = "f64", unit = "-", doc = "Normalized innovation squared, summed over this step's measurement updates" },
   { name = "nis_dof", type = "u8", unit = "-", doc = "Degrees of freedom of nis (0: no update this step)" },
+  { name = "system_mode", type = "SystemMode", doc = "System mode" },
+  { name = "adcs_mode", type = "AdcsMode", doc = "ADCS mode" },
+  { name = "q_ref", type = "f64", count = 4, unit = "-", doc = "Guidance reference attitude, body to ECI, [x y z w]" },
+  { name = "omega_ref", type = "f64", count = 3, unit = "rad/s", doc = "Guidance reference rate, reference axes (body axes once the reference is tracked)" },
+  { name = "pointing_error", type = "f64", unit = "rad", doc = "Angle between the estimated attitude and the reference" },
+  { name = "star_sun_margin", type = "f64", unit = "rad", doc = "Predicted Sun angle from the star-tracker boresight minus its keep-out" },
+  { name = "star_earth_margin", type = "f64", unit = "rad", doc = "Predicted Earth-limb angle from the star-tracker boresight minus its keep-out" },
+  { name = "payload_on", type = "bool", doc = "Payload powered" },
+  { name = "unit_failed", type = "bool", count = "UNITS", doc = "Unit isolated by FDIR, indexed by Unit" },
+  { name = "cmd_last_seq", type = "u8", unit = "-", doc = "Sequence number of the last command handled" },
+  { name = "cmd_last_status", type = "CommandStatus", doc = "What happened to it" },
+  { name = "queue_depth", type = "u8", unit = "-", doc = "Commands waiting in the onboard queue" },
+  { name = "event_kind", type = "FswEvent", count = "EVENTS", doc = "Events this step" },
+  { name = "event_arg", type = "u8", count = "EVENTS", unit = "-", doc = "Event argument (see FswEvent)" },
+  { name = "event_detail", type = "u8", count = "EVENTS", unit = "-", doc = "Event detail (see FswEvent)" },
 ]

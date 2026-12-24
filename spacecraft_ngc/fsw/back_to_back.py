@@ -18,7 +18,8 @@ sum in different orders and the C++ libm can round sin/cos/pow differently, so
 results differ by a few units in the last place (~1e-16 relative) per operation.  A
 stable estimator and controller do not grow those differences, so 1e-9 is a margin of
 about a million over rounding and still catches any wrong term, sign or index.
-Enums (knowledge sources) and counts (nis_dof) must match exactly.
+Enums (knowledge sources, modes, command status, events), flags and counts must match
+exactly: a mode manager that takes a different branch is a bug, not rounding.
 """
 
 import sys
@@ -27,14 +28,19 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from ..utils.quaternions import quat_conj, quat_mult
-from .runtime import InProcess, PythonFsw
+from .runtime import InProcess, python_fsw
 
 # Relative tolerance on every real-valued output; attitude in radians.
 TOLERANCE = 1e-9
 
-_REAL = {'ActuatorCommand': ('dipole', 'wheel_torque'),
-         'Telemetry': ('omega_est', 'B_est', 'bias_est', 'cov', 'nis')}
-_EXACT = ('q_source', 'omega_source', 'B_source', 'has_cov', 'nis_dof')
+_REAL = {'ActuatorCommand': ('dipole', 'wheel_torque', 'rod_dipole', 'wheel_motor_torque'),
+         'Telemetry': ('omega_est', 'B_est', 'bias_est', 'cov', 'nis', 'omega_ref', 'pointing_error',
+                       'star_sun_margin', 'star_earth_margin')}
+_EXACT = {'ActuatorCommand': ('payload_on',),
+          'Telemetry': ('q_source', 'omega_source', 'B_source', 'has_cov', 'nis_dof', 'system_mode', 'adcs_mode',
+                        'payload_on', 'unit_failed', 'cmd_last_seq', 'cmd_last_status', 'queue_depth',
+                        'event_kind', 'event_arg', 'event_detail')}
+_ATTITUDES = ('q_est', 'q_ref')     # compared as rotations: q and −q are the same attitude
 _UPPER = np.triu_indices(6)                                  # Telemetry.cov order
 _UPPER_INDEX = {(i, j): k for k, (i, j) in enumerate(zip(*_UPPER))}
 
@@ -59,7 +65,7 @@ class Recorder:
 class Comparison:
     steps: int
     worst: dict = field(default_factory=dict)         # field -> worst relative difference
-    attitude_rad: float = 0.0                         # worst angle between q_est (up to sign)
+    attitude_rad: float = 0.0                         # worst angle between q_est or q_ref (up to sign)
     mismatches: dict = field(default_factory=dict)    # exact field -> number of steps that differ
 
     @property
@@ -106,18 +112,25 @@ def compare(py_outputs, cpp_outputs) -> Comparison:
             diff = np.abs(a - b).max(axis=0)
             rel = np.where(used, diff / np.where(used, scale, 1.0), diff)
             out.worst[f] = float(rel.max()) if rel.size else 0.0
-    q_py = np.array([o[1].q_est for o in py_outputs])
-    q_cpp = np.array([o[1].q_est for o in cpp_outputs])
-    out.attitude_rad = float(_angle(q_py, q_cpp).max())
-    for f in _EXACT:
-        out.mismatches[f] = sum(getattr(a[1], f) != getattr(b[1], f) for a, b in zip(py_outputs, cpp_outputs))
+    # The estimators may start from q or −q (both are right); the guidance reference
+    # inherits that sign, and everything after it takes the short arc.
+    for f in _ATTITUDES:
+        q_py = np.array([getattr(o[1], f) for o in py_outputs])
+        q_cpp = np.array([getattr(o[1], f) for o in cpp_outputs])
+        if np.abs(q_py).sum() == 0.0 and np.abs(q_cpp).sum() == 0.0:
+            continue                                         # direct runs leave q_ref empty
+        out.attitude_rad = max(out.attitude_rad, float(_angle(q_py, q_cpp).max()))
+    for i, name in enumerate(('ActuatorCommand', 'Telemetry')):
+        for f in _EXACT[name]:
+            out.mismatches[f] = sum(bool(np.any(np.asarray(getattr(a[i], f)) != np.asarray(getattr(b[i], f))))
+                                    for a, b in zip(py_outputs, cpp_outputs))
     return out
 
 
 def record_python(cfg, seed: int = 0):
     """A simulation on the Python flight software, with every message it saw."""
     from ..simulation import run_simulation
-    rec = Recorder(InProcess(PythonFsw(cfg)))
+    rec = Recorder(InProcess(python_fsw(cfg)))
     result = run_simulation(cfg, rng=np.random.default_rng(seed), fsw=rec)
     return result, rec
 
@@ -146,7 +159,7 @@ def cases():
     fixes, and eclipse exit.  So every measurement update and knowledge source runs.
     """
     from ..control.laws import (BdotDetumble, CalibrationManeuver, FreeTumble, GyroRateDamping, PDPointing,
-                                PDWheels)
+                                PDWheels, SunSafeSpin)
     from ..estimation import MekfEstimator, PerfectKnowledge, RateFromGyro
     from ..mission import REFERENCE_MISSION
     from ..physics.reaction_wheel import WheelAssembly, default_wheels
@@ -171,12 +184,69 @@ def cases():
                           **{**wheels, 'duration_s': 3300.0})),
         ('Calibration maneuver, MEKF',
          reference_config(control=CalibrationManeuver(), estimator=MekfEstimator(), **wheels)),
+        ('Sun-safe spin, rate from gyro', reference_config(control=SunSafeSpin(), **tumble)),
+        *mode_cases(),
+    ]
+
+
+def _site_below(cfg, t: float, dlat_deg: float):
+    """(lat, lon) in degrees dlat_deg north of the point below the spacecraft at time t."""
+    from ..physics.orbit import elements_to_eci
+    from ..utils.frames import gmst_rad
+    from .guidance import predict
+    r, v = elements_to_eci(cfg.orbital_elements)
+    r, _ = predict(r, v, t)
+    lat = np.degrees(np.arcsin(r[2] / np.linalg.norm(r)))
+    lon = np.degrees(np.arctan2(r[1], r[0]) - gmst_rad(cfg.epoch_jd + t / 86400.0))
+    return lat + dlat_deg, (lon + 180.0) % 360.0 - 180.0
+
+
+def mode_cases():
+    """
+    (name, config) through the mode manager: commanded modes, a ground target, a
+    calibration, autonomous transitions and every FDIR response.  Each starts in a mission
+    phase's state with a scripted ground, so the commands arrive at set times.
+    """
+    from ..faults import fault
+    from ..ops.phases import mission_config
+    from ..ops.segment import Scripted, ScriptedGround
+    from ..verification import flight_config
+    from .messages import AdcsMode, Opcode, SystemMode
+
+    def case(phase, duration, script=(), faults=(), **kw):
+        cfg = mission_config(flight_config(faults=faults, **kw), phase, phase)
+        return replace(cfg, duration_s=duration, ground=ScriptedGround(tuple(script), need_contact=False))
+
+    nominal = case(4, 10.0)
+    lat, lon = _site_below(nominal, 700.0, 1.5)
+    imaging = [Scripted(20.0, Opcode.SET_ADCS_MODE, adcs_mode=AdcsMode.SUN_POINT),
+               Scripted(300.0, Opcode.SET_ADCS_MODE, adcs_mode=AdcsMode.NADIR),
+               Scripted(400.0, Opcode.IMAGE_TARGET, exec_time=550.0, arg=(lat, lon, 100.0, 60.0)),
+               Scripted(410.0, Opcode.IMAGE_TARGET, exec_time=100.0, arg=(lat, lon, 100.0, 60.0)),   # in the past
+               Scripted(900.0, Opcode.SET_INERTIAL_TARGET, arg=(0.0, 0.0, 0.0, 1.0))]
+    commissioning = [Scripted(10.0, Opcode.START_CALIBRATION, arg=(300.0, 0.0, 0.0, 0.0)),
+                     Scripted(400.0, Opcode.SET_SYSTEM_MODE, system_mode=SystemMode.NOMINAL)]
+    return [
+        ('Modes: slews, a ground target, an inertial hold', case(4, 1100.0, imaging)),
+        ('Modes: calibration, then NOMINAL', case(3, 500.0, commissioning)),
+        ('Modes: detumble from tip-off, then sun-safe', case(1, 4000.0, omega0=np.radians([1.5, -1.0, 1.0]))),
+        ('Modes: stuck magnetometer, then a seized wheel (safe mode, spin-down)',
+         case(4, 900.0, faults=(fault('mag_stuck', start_s=100.0), fault('wheel_failure', start_s=400.0)))),
+        ('Modes: gyro failure', case(4, 300.0, faults=(fault('gyro_failure', start_s=100.0),))),
+        ('Modes: star-tracker loss while imaging',
+         case(4, 1000.0, imaging[2:3], faults=(fault('star_tracker_loss', start_s=560.0),),
+              modes=replace(nominal.modes, fdir_star_time_s=20.0))),
     ]
 
 
 def sources(rec: Recorder) -> set[str]:
     """Knowledge sources the run used: shows which code paths the comparison covered."""
     return {o[1].q_source.label for o in rec.outputs}
+
+
+def modes_seen(rec: Recorder) -> set[str]:
+    """ADCS modes the run passed through."""
+    return {o[1].adcs_mode.name for o in rec.outputs}
 
 
 def main(argv) -> int:
@@ -187,6 +257,8 @@ def main(argv) -> int:
         failed += not c.passed
         print(f'{"PASS" if c.passed else "FAIL"}  {name}: {c.summary()}')
         print(f'      attitude from: {", ".join(sorted(sources(rec)))}')
+        if cfg.modes is not None:
+            print(f'      modes: {", ".join(sorted(modes_seen(rec)))}')
         if not c.passed:
             print('      ', {k: f'{v:.1e}' for k, v in c.worst.items()})
     return 1 if failed else 0

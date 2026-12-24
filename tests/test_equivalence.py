@@ -18,6 +18,10 @@ History of the golden file:
     in LEGACY_ENVIRONMENT (fixed-dipole field for truth and onboard, no
     disturbance torques), so the numbers still pin the engine.  The new physics
     is tested in tests/test_environment.py.
+  • recaptured when actuator allocation moved into the flight software (Phase 4) and
+    quat_angle changed from 2·acos|w| to 2·atan2(|v|, |w|).  Before recapture, every
+    state, command and pointing-error array matched to 1e-9; only knowledge_error_deg
+    differed, by at most 4.2e-9°: the rounding that acos had added near zero angle.
 """
 
 import sys

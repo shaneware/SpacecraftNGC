@@ -13,6 +13,11 @@ MAX_WHEELS = 6   # Most reaction wheels the interface can carry
 WHEEL_AXES = 18   # 3 × MAX_WHEELS: one spin axis (x y z) per wheel
 IGRF_NMAX = 13   # Highest degree of the onboard geomagnetic model
 IGRF_COEFFS = 196   # (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m
+MAX_RODS = 6   # Most magnetorquer rods the interface can carry
+ROD_AXES = 18   # 3 × MAX_RODS: one dipole axis (x y z) per rod
+UNITS = 11   # Units the flight software tracks the health of: one per value of Unit
+EVENTS = 4   # Event slots in one Telemetry message
+COMMAND_QUEUE = 16   # Time-tagged commands the flight software can hold
 
 
 class KnowledgeSource(IntEnum):
@@ -32,13 +37,14 @@ class KnowledgeSource(IntEnum):
     MEKF_SUN = 12
     MEKF_MAG = 13
     MEKF_GYRO = 14
+    MODEL_FIELD = 15
 
     @property
     def label(self) -> str:
         return _KNOWLEDGESOURCE_LABELS[self]
 
 
-_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only')
+_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only', 'onboard field model at the estimated attitude')
 
 
 class EstimatorKind(IntEnum):
@@ -89,13 +95,168 @@ class ControlLawKind(IntEnum):
     PD_MAGNETIC = 3
     PD_WHEELS = 4
     CAL_MANEUVER = 5
+    SUN_SAFE = 6
 
     @property
     def label(self) -> str:
         return _CONTROLLAWKIND_LABELS[self]
 
 
-_CONTROLLAWKIND_LABELS = ('no control', 'B-dot detumbling', 'gyro rate damping', 'PD pointing, magnetorquers', 'PD pointing, reaction wheels, magnetic momentum dumping', 'calibration maneuver, reaction wheels')
+_CONTROLLAWKIND_LABELS = ('no control', 'B-dot detumbling', 'gyro rate damping', 'PD pointing, magnetorquers', 'PD pointing, reaction wheels, magnetic momentum dumping', 'calibration maneuver, reaction wheels', 'sun-safe spin, magnetorquers only')
+
+
+class SystemMode(IntEnum):
+    """Spacecraft-level mode: which ADCS modes are allowed and whether the payload may be powered"""
+    SAFE = 0
+    COMMISSIONING = 1
+    NOMINAL = 2
+
+    @property
+    def label(self) -> str:
+        return _SYSTEMMODE_LABELS[self]
+
+
+_SYSTEMMODE_LABELS = ('safe', 'commissioning', 'nominal')
+
+
+class AdcsMode(IntEnum):
+    """What the attitude control system is doing"""
+    DIRECT = 0
+    DETUMBLE = 1
+    SUN_SAFE = 2
+    SUN_POINT = 3
+    NADIR = 4
+    TARGET = 5
+    CALIBRATION = 6
+    INERTIAL = 7
+
+    @property
+    def label(self) -> str:
+        return _ADCSMODE_LABELS[self]
+
+
+_ADCSMODE_LABELS = ('direct: one control law, no mode manager', 'detumble', 'sun-safe', 'sun-point', 'nadir', 'ground target', 'calibration maneuver', 'inertial hold')
+
+
+class Opcode(IntEnum):
+    """Ground command type.  Arguments travel in GroundCommand: exec_time, system_mode, adcs_mode and arg[4]"""
+    NONE = 0
+    SET_SYSTEM_MODE = 1
+    SET_ADCS_MODE = 2
+    IMAGE_TARGET = 3
+    START_CALIBRATION = 4
+    SET_INERTIAL_TARGET = 5
+    CLEAR_FAULTS = 6
+
+    @property
+    def label(self) -> str:
+        return _OPCODE_LABELS[self]
+
+
+_OPCODE_LABELS = ('no command', 'set the system mode (system_mode)', 'set the ADCS mode (adcs_mode)', 'image a ground target: arg = latitude (°), longitude (°), altitude (m), imaging duration (s)', 'run the calibration maneuver: arg[0] = duration (s)', 'hold an inertial attitude: arg = quaternion, body to ECI, [x y z w]', 'clear every latched fault and return isolated units to use')
+
+
+class CommandStatus(IntEnum):
+    """What the flight software did with a command"""
+    NONE = 0
+    ACCEPTED = 1
+    EXECUTED = 2
+    REJECTED_QUEUE_FULL = 3
+    REJECTED_IN_PAST = 4
+    REJECTED_BAD_ARGUMENT = 5
+    SKIPPED_NOT_ALLOWED = 6
+    SKIPPED_LOW_POWER = 7
+    SKIPPED_NO_STAR_TRACKER = 8
+    SKIPPED_OUT_OF_REACH = 9
+    SKIPPED_KEEP_OUT = 10
+
+    @property
+    def label(self) -> str:
+        return _COMMANDSTATUS_LABELS[self]
+
+
+_COMMANDSTATUS_LABELS = ('none yet', 'accepted into the queue', 'executed', 'rejected: queue full', 'rejected: execution time already passed', 'rejected: argument out of range', 'skipped: not allowed in this mode', 'skipped: battery too low', 'skipped: star tracker not available', 'skipped: target beyond the off-nadir limit', 'skipped: attitude would violate a keep-out constraint')
+
+
+class Unit(IntEnum):
+    """Sensors and actuators whose health the flight software tracks; index into Telemetry.unit_failed"""
+    IMU = 0
+    MAGNETOMETER = 1
+    STAR_TRACKER = 2
+    CSS = 3
+    SUN_SENSOR = 4
+    WHEEL_1 = 5
+    WHEEL_2 = 6
+    WHEEL_3 = 7
+    WHEEL_4 = 8
+    WHEEL_5 = 9
+    WHEEL_6 = 10
+
+    @property
+    def label(self) -> str:
+        return _UNIT_LABELS[self]
+
+
+_UNIT_LABELS = ('IMU', 'magnetometer', 'star tracker', 'coarse sun sensors', 'fine sun sensor', 'wheel 1', 'wheel 2', 'wheel 3', 'wheel 4', 'wheel 5', 'wheel 6')
+
+
+class Monitor(IntEnum):
+    """Fault-detection monitors"""
+    IMU_NO_DATA = 0
+    MAG_FROZEN = 1
+    STAR_NO_SOLUTION = 2
+    WHEEL_MISMATCH = 3
+    RATE_LIMIT = 4
+    POINTING_ERROR = 5
+    LOW_POWER = 6
+
+    @property
+    def label(self) -> str:
+        return _MONITOR_LABELS[self]
+
+
+_MONITOR_LABELS = ('IMU gives no data', 'magnetometer output frozen', 'star tracker has no solution while predicted clear', 'wheel momentum does not follow the motor command', 'body rate above the pointing-mode limit', 'pointing error above the limit', 'battery below the safe threshold')
+
+
+class Reason(IntEnum):
+    """Why a mode changed"""
+    NONE = 0
+    BOOT = 1
+    RATE_LOW = 2
+    RATE_HIGH = 3
+    GROUND_COMMAND = 4
+    FAULT = 5
+    LOW_POWER = 6
+    POWER_RECOVERED = 7
+    IMAGING_START = 8
+    IMAGING_END = 9
+    CALIBRATION_END = 10
+    NOT_SUPPORTED = 11
+
+    @property
+    def label(self) -> str:
+        return _REASON_LABELS[self]
+
+
+_REASON_LABELS = ('-', 'boot', 'rate below the detumble exit threshold', 'rate above the detumble entry threshold', 'ground command', 'fault', 'battery low', 'battery recovered', 'imaging window', 'imaging window ended', 'calibration maneuver ended', 'required units unavailable')
+
+
+class FswEvent(IntEnum):
+    """Events reported in Telemetry: kind, then arg and detail as noted"""
+    NONE = 0
+    SYSTEM_MODE = 1
+    ADCS_MODE = 2
+    COMMAND = 3
+    FAULT = 4
+    FAULTS_CLEARED = 5
+    PAYLOAD = 6
+
+    @property
+    def label(self) -> str:
+        return _FSWEVENT_LABELS[self]
+
+
+_FSWEVENT_LABELS = ('none', 'system mode changed: arg = SystemMode, detail = Reason', 'ADCS mode changed: arg = AdcsMode, detail = Reason', 'command handled: arg = cmd_seq, detail = CommandStatus', 'fault detected: arg = Monitor, detail = Unit', 'faults cleared by ground command', 'payload power switched: arg = 1 on, 0 off')
 
 
 class InitStatus(IntEnum):
@@ -105,23 +266,26 @@ class InitStatus(IntEnum):
     BAD_ENUM = 2
     TOO_MANY_WHEELS = 3
     BAD_IGRF_DEGREE = 4
+    TOO_MANY_RODS = 5
+    BAD_LIMIT = 6
+    BAD_MODE = 7
 
     @property
     def label(self) -> str:
         return _INITSTATUS_LABELS[self]
 
 
-_INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX')
+_INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX', 'more rods than MAX_RODS', 'a limit, gain or threshold not positive where it must be', 'the initial ADCS mode is not allowed in the initial system mode')
 
 
-_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???ddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddd')
+_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???ddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddddBdddddddddddddddddddddddddddddddddddd?BBddddddddd?ddddddddddddddddddddddddddddddd?dBdddddd')
 
 
 @dataclass
 class FswParams:
     """The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains."""
     MSG_ID: ClassVar[int] = 5
-    WIRE_SIZE: ClassVar[int] = 3541
+    WIRE_SIZE: ClassVar[int] = 4220
 
     dt: float = 0.0   # Control period: time between steps [s]
     epoch_jd: float = 0.0   # Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
@@ -154,6 +318,57 @@ class FswParams:
     ctrl_m_max: float = 0.0   # Dipole limit [A·m²]
     ctrl_rate: float = 0.0   # Wheel PD slew-rate limit, or calibration-maneuver rate amplitude [rad/s]
     ctrl_period: float = 0.0   # Calibration-maneuver base period [s]
+    ctrl_spin: float = 0.0   # Sun-safe spin rate about the array normal [rad/s]
+    n_rods: int = 0   # Magnetorquer rods fitted
+    rod_axes: np.ndarray = field(default_factory=lambda: np.zeros(18))   # Unit dipole axis of each rod, body axes, rod by rod
+    rod_m_max: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Dipole limit of each rod [A·m²]
+    wheel_tau_max: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Motor torque limit of each wheel [N·m]
+    wheel_h_max: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Momentum limit of each wheel [N·m·s]
+    modes_enabled: bool = False   # Run the mode manager, guidance and FDIR; false runs the one control law in `control`
+    initial_system_mode: SystemMode = SystemMode.SAFE   # System mode at boot (SAFE at separation; a later phase may start elsewhere)
+    initial_adcs_mode: AdcsMode = AdcsMode.DIRECT   # ADCS mode at boot
+    array_axis: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Solar-array normal, body axes
+    payload_axis: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Imager boresight, body axes
+    payload_track_axis: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis
+    has_star_tracker: bool = False   # A star tracker is fitted
+    star_axis: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Star-tracker boresight, body axes
+    star_sun_excl: float = 0.0   # Star-tracker Sun keep-out half-cone [rad]
+    star_earth_excl: float = 0.0   # Star-tracker keep-out from the Earth limb [rad]
+    payload_sun_excl: float = 0.0   # Imager Sun keep-out half-cone [rad]
+    detumble_exit_rate: float = 0.0   # DETUMBLE → SUN_SAFE below this rate [rad/s]
+    detumble_exit_time: float = 0.0   # … held for this long [s]
+    detumble_entry_rate: float = 0.0   # SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin) [rad/s]
+    soc_safe: float = 0.0   # State of charge below which the spacecraft goes SAFE
+    soc_charge: float = 0.0   # Nominal NADIR → SUN_POINT below this state of charge
+    soc_resume: float = 0.0   # SUN_POINT → NADIR above this state of charge
+    soc_imaging: float = 0.0   # Imaging allowed at or above this state of charge
+    bdot_gain: float = 0.0   # Modes: DETUMBLE B-dot gain [A·m²·s/T]
+    bdot_m_max: float = 0.0   # Modes: DETUMBLE dipole limit [A·m²]
+    ss_gain: float = 0.0   # Modes: SUN_SAFE spin B-dot gain [A·m²·s/T]
+    ss_kp: float = 0.0   # Modes: SUN_SAFE precession gain [N·m]
+    ss_spin: float = 0.0   # Modes: SUN_SAFE spin rate about the array normal [rad/s]
+    ss_m_max: float = 0.0   # Modes: SUN_SAFE dipole limit [A·m²]
+    pt_kp: float = 0.0   # Modes: wheel pointing proportional gain [N·m]
+    pt_kd: float = 0.0   # Modes: wheel pointing derivative gain [N·m·s]
+    pt_dump: float = 0.0   # Modes: momentum-dump gain [1/s]
+    pt_m_max: float = 0.0   # Modes: momentum-dump dipole limit [A·m²]
+    pt_rate: float = 0.0   # Modes: proportional-term rate cap (as PD wheels) [rad/s]
+    cal_kd: float = 0.0   # Modes: calibration-maneuver rate-tracking gain [N·m·s]
+    cal_rate: float = 0.0   # Modes: calibration-maneuver rate amplitude [rad/s]
+    cal_period: float = 0.0   # Modes: calibration-maneuver base period [s]
+    slew_rate: float = 0.0   # Guidance: slew rate limit [rad/s]
+    slew_accel: float = 0.0   # Guidance: slew acceleration limit [rad/s²]
+    max_off_nadir: float = 0.0   # Guidance: largest off-nadir angle for a ground target [rad]
+    imaging_lead: float = 0.0   # Guidance: slew time allowed before an imaging window starts [s]
+    fdir_enabled: bool = False   # Run the fault monitors
+    fdir_imu_time: float = 0.0   # IMU without data for this long: failed [s]
+    fdir_mag_samples: int = 0   # This many identical magnetometer samples in a row: frozen
+    fdir_star_time: float = 0.0   # Star tracker without a solution, while predicted clear, for this long: failed [s]
+    fdir_wheel_time: float = 0.0   # Wheel momentum off its command for this long: failed [s]
+    fdir_wheel_tol: float = 0.0   # Allowed difference between commanded and measured wheel torque [N·m]
+    fdir_rate_limit: float = 0.0   # Body-rate limit in wheel pointing modes [rad/s]
+    fdir_pointing_limit: float = 0.0   # Pointing-error limit in wheel pointing modes [rad]
+    fdir_pointing_time: float = 0.0   # … exceeded for this long [s]
 
     def pack(self) -> bytes:
         return _FSWPARAMS.pack(
@@ -188,6 +403,57 @@ class FswParams:
             self.ctrl_m_max,
             self.ctrl_rate,
             self.ctrl_period,
+            self.ctrl_spin,
+            self.n_rods,
+            *self.rod_axes,
+            *self.rod_m_max,
+            *self.wheel_tau_max,
+            *self.wheel_h_max,
+            self.modes_enabled,
+            int(self.initial_system_mode),
+            int(self.initial_adcs_mode),
+            *self.array_axis,
+            *self.payload_axis,
+            *self.payload_track_axis,
+            self.has_star_tracker,
+            *self.star_axis,
+            self.star_sun_excl,
+            self.star_earth_excl,
+            self.payload_sun_excl,
+            self.detumble_exit_rate,
+            self.detumble_exit_time,
+            self.detumble_entry_rate,
+            self.soc_safe,
+            self.soc_charge,
+            self.soc_resume,
+            self.soc_imaging,
+            self.bdot_gain,
+            self.bdot_m_max,
+            self.ss_gain,
+            self.ss_kp,
+            self.ss_spin,
+            self.ss_m_max,
+            self.pt_kp,
+            self.pt_kd,
+            self.pt_dump,
+            self.pt_m_max,
+            self.pt_rate,
+            self.cal_kd,
+            self.cal_rate,
+            self.cal_period,
+            self.slew_rate,
+            self.slew_accel,
+            self.max_off_nadir,
+            self.imaging_lead,
+            self.fdir_enabled,
+            self.fdir_imu_time,
+            self.fdir_mag_samples,
+            self.fdir_star_time,
+            self.fdir_wheel_time,
+            self.fdir_wheel_tol,
+            self.fdir_rate_limit,
+            self.fdir_pointing_limit,
+            self.fdir_pointing_time,
         )
 
     @classmethod
@@ -225,6 +491,57 @@ class FswParams:
             ctrl_m_max=v[451],
             ctrl_rate=v[452],
             ctrl_period=v[453],
+            ctrl_spin=v[454],
+            n_rods=v[455],
+            rod_axes=np.array(v[456:474]),
+            rod_m_max=np.array(v[474:480]),
+            wheel_tau_max=np.array(v[480:486]),
+            wheel_h_max=np.array(v[486:492]),
+            modes_enabled=v[492],
+            initial_system_mode=SystemMode(v[493]),
+            initial_adcs_mode=AdcsMode(v[494]),
+            array_axis=np.array(v[495:498]),
+            payload_axis=np.array(v[498:501]),
+            payload_track_axis=np.array(v[501:504]),
+            has_star_tracker=v[504],
+            star_axis=np.array(v[505:508]),
+            star_sun_excl=v[508],
+            star_earth_excl=v[509],
+            payload_sun_excl=v[510],
+            detumble_exit_rate=v[511],
+            detumble_exit_time=v[512],
+            detumble_entry_rate=v[513],
+            soc_safe=v[514],
+            soc_charge=v[515],
+            soc_resume=v[516],
+            soc_imaging=v[517],
+            bdot_gain=v[518],
+            bdot_m_max=v[519],
+            ss_gain=v[520],
+            ss_kp=v[521],
+            ss_spin=v[522],
+            ss_m_max=v[523],
+            pt_kp=v[524],
+            pt_kd=v[525],
+            pt_dump=v[526],
+            pt_m_max=v[527],
+            pt_rate=v[528],
+            cal_kd=v[529],
+            cal_rate=v[530],
+            cal_period=v[531],
+            slew_rate=v[532],
+            slew_accel=v[533],
+            max_off_nadir=v[534],
+            imaging_lead=v[535],
+            fdir_enabled=v[536],
+            fdir_imu_time=v[537],
+            fdir_mag_samples=v[538],
+            fdir_star_time=v[539],
+            fdir_wheel_time=v[540],
+            fdir_wheel_tol=v[541],
+            fdir_rate_limit=v[542],
+            fdir_pointing_limit=v[543],
+            fdir_pointing_time=v[544],
         )
 
 
@@ -252,14 +569,14 @@ class FswInitResult:
         )
 
 
-_SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??ddddBdddddddddddddddddddddd')
+_SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??dddd??dddBddddddddddddddddddddddd')
 
 
 @dataclass
 class SensorFrame:
     """Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation."""
     MSG_ID: ClassVar[int] = 1
-    WIRE_SIZE: ClassVar[int] = 321
+    WIRE_SIZE: ClassVar[int] = 355
 
     t: float = 0.0   # Flight-computer time since the epoch [s]
     imu_valid: bool = False   # IMU sample usable
@@ -275,8 +592,12 @@ class SensorFrame:
     star_valid: bool = False   # Star tracker has an attitude solution
     star_fresh: bool = False   # A new star-tracker solution arrived since the last step
     star_q: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Measured attitude, body to ECI, [x y z w]
+    css_valid: bool = False   # Coarse sun sensors see the Sun (false in eclipse)
+    css_fresh: bool = False   # A new coarse-sun-sensor sample arrived since the last step
+    css_s: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Unit vector to the Sun from the coarse sun sensors, body axes
     n_wheels: int = 0   # Wheels fitted; only the first n_wheels entries of wheel_h are meaningful
     wheel_h: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Momentum of each wheel from its tachometer [N·m·s]
+    eps_soc: float = 0.0   # Battery state of charge, 0 to 1, from the power system
     gnss_r: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) [m]
     gnss_v: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Velocity, ECI (true orbit, as gnss_r) [m/s]
     sim_truth_q: np.ndarray = field(default_factory=lambda: np.zeros(4))   # SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it
@@ -299,8 +620,12 @@ class SensorFrame:
             self.star_valid,
             self.star_fresh,
             *self.star_q,
+            self.css_valid,
+            self.css_fresh,
+            *self.css_s,
             self.n_wheels,
             *self.wheel_h,
+            self.eps_soc,
             *self.gnss_r,
             *self.gnss_v,
             *self.sim_truth_q,
@@ -326,30 +651,50 @@ class SensorFrame:
             star_valid=v[19],
             star_fresh=v[20],
             star_q=np.array(v[21:25]),
-            n_wheels=v[25],
-            wheel_h=np.array(v[26:32]),
-            gnss_r=np.array(v[32:35]),
-            gnss_v=np.array(v[35:38]),
-            sim_truth_q=np.array(v[38:42]),
-            sim_truth_omega=np.array(v[42:45]),
-            sim_truth_B=np.array(v[45:48]),
+            css_valid=v[25],
+            css_fresh=v[26],
+            css_s=np.array(v[27:30]),
+            n_wheels=v[30],
+            wheel_h=np.array(v[31:37]),
+            eps_soc=v[37],
+            gnss_r=np.array(v[38:41]),
+            gnss_v=np.array(v[41:44]),
+            sim_truth_q=np.array(v[44:48]),
+            sim_truth_omega=np.array(v[48:51]),
+            sim_truth_B=np.array(v[51:54]),
         )
 
 
-_GROUNDCOMMAND = struct.Struct('<dddd')
+_GROUNDCOMMAND = struct.Struct('<dddd??BBdBBdddd')
 
 
 @dataclass
 class GroundCommand:
-    """What the ground (or onboard guidance, later) asks the flight software to do."""
+    """The uplink: the radio's contact state, and at most one command per step.  In direct runs (no mode manager) q_target is the attitude to hold."""
     MSG_ID: ClassVar[int] = 2
-    WIRE_SIZE: ClassVar[int] = 32
+    WIRE_SIZE: ClassVar[int] = 78
 
-    q_target: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Target attitude, body to ECI, [x y z w]
+    q_target: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Direct runs: target attitude, body to ECI, [x y z w]
+    in_contact: bool = False   # The receiver has lock on a ground station
+    has_command: bool = False   # This step carries a command
+    cmd_seq: int = 0   # Command sequence number, echoed in the acknowledgement
+    opcode: Opcode = Opcode.NONE   # Command type
+    exec_time: float = 0.0   # When to execute, flight time; 0 = on receipt [s]
+    system_mode: SystemMode = SystemMode.SAFE   # SET_SYSTEM_MODE argument
+    adcs_mode: AdcsMode = AdcsMode.DIRECT   # SET_ADCS_MODE argument
+    arg: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Arguments, see Opcode [per opcode]
 
     def pack(self) -> bytes:
         return _GROUNDCOMMAND.pack(
             *self.q_target,
+            self.in_contact,
+            self.has_command,
+            self.cmd_seq,
+            int(self.opcode),
+            self.exec_time,
+            int(self.system_mode),
+            int(self.adcs_mode),
+            *self.arg,
         )
 
     @classmethod
@@ -357,25 +702,39 @@ class GroundCommand:
         v = _GROUNDCOMMAND.unpack(data)
         return cls(
             q_target=np.array(v[0:4]),
+            in_contact=v[4],
+            has_command=v[5],
+            cmd_seq=v[6],
+            opcode=Opcode(v[7]),
+            exec_time=v[8],
+            system_mode=SystemMode(v[9]),
+            adcs_mode=AdcsMode(v[10]),
+            arg=np.array(v[11:15]),
         )
 
 
-_ACTUATORCOMMAND = struct.Struct('<dddddd')
+_ACTUATORCOMMAND = struct.Struct('<dddddddddddddddddd?')
 
 
 @dataclass
 class ActuatorCommand:
-    """What the flight software asks of the actuators this step, body axes.  Hardware models allocate it to rods and wheels and apply their limits."""
+    """What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits."""
     MSG_ID: ClassVar[int] = 3
-    WIRE_SIZE: ClassVar[int] = 48
+    WIRE_SIZE: ClassVar[int] = 145
 
     dipole: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Magnetic dipole requested from the magnetorquers [A·m²]
     wheel_torque: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Torque on the bus requested from the reaction wheels [N·m]
+    rod_dipole: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Dipole commanded from each rod along its axis (allocation of `dipole`) [A·m²]
+    wheel_motor_torque: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) [N·m]
+    payload_on: bool = False   # Payload power switch
 
     def pack(self) -> bytes:
         return _ACTUATORCOMMAND.pack(
             *self.dipole,
             *self.wheel_torque,
+            *self.rod_dipole,
+            *self.wheel_motor_torque,
+            self.payload_on,
         )
 
     @classmethod
@@ -384,17 +743,20 @@ class ActuatorCommand:
         return cls(
             dipole=np.array(v[0:3]),
             wheel_torque=np.array(v[3:6]),
+            rod_dipole=np.array(v[6:12]),
+            wheel_motor_torque=np.array(v[12:18]),
+            payload_on=v[18],
         )
 
 
-_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddB')
+_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddBBBdddddddddd????????????BBBBBBBBBBBBBBB')
 
 
 @dataclass
 class Telemetry:
     """What the flight software believes, and where each belief came from."""
     MSG_ID: ClassVar[int] = 4
-    WIRE_SIZE: ClassVar[int] = 285
+    WIRE_SIZE: ClassVar[int] = 394
 
     q_est: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Estimated attitude, body to ECI, [x y z w]
     omega_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Estimated body rate [rad/s]
@@ -407,6 +769,21 @@ class Telemetry:
     cov: np.ndarray = field(default_factory=lambda: np.zeros(21))   # Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row [rad², rad²/s, rad²/s²]
     nis: float = 0.0   # Normalized innovation squared, summed over this step's measurement updates
     nis_dof: int = 0   # Degrees of freedom of nis (0: no update this step)
+    system_mode: SystemMode = SystemMode.SAFE   # System mode
+    adcs_mode: AdcsMode = AdcsMode.DIRECT   # ADCS mode
+    q_ref: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Guidance reference attitude, body to ECI, [x y z w]
+    omega_ref: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Guidance reference rate, reference axes (body axes once the reference is tracked) [rad/s]
+    pointing_error: float = 0.0   # Angle between the estimated attitude and the reference [rad]
+    star_sun_margin: float = 0.0   # Predicted Sun angle from the star-tracker boresight minus its keep-out [rad]
+    star_earth_margin: float = 0.0   # Predicted Earth-limb angle from the star-tracker boresight minus its keep-out [rad]
+    payload_on: bool = False   # Payload powered
+    unit_failed: np.ndarray = field(default_factory=lambda: np.zeros(11, dtype=bool))   # Unit isolated by FDIR, indexed by Unit
+    cmd_last_seq: int = 0   # Sequence number of the last command handled
+    cmd_last_status: CommandStatus = CommandStatus.NONE   # What happened to it
+    queue_depth: int = 0   # Commands waiting in the onboard queue
+    event_kind: np.ndarray = field(default_factory=lambda: np.zeros(4, dtype=int))   # Events this step
+    event_arg: np.ndarray = field(default_factory=lambda: np.zeros(4, dtype=int))   # Event argument (see FswEvent)
+    event_detail: np.ndarray = field(default_factory=lambda: np.zeros(4, dtype=int))   # Event detail (see FswEvent)
 
     def pack(self) -> bytes:
         return _TELEMETRY.pack(
@@ -421,6 +798,21 @@ class Telemetry:
             *self.cov,
             self.nis,
             self.nis_dof,
+            int(self.system_mode),
+            int(self.adcs_mode),
+            *self.q_ref,
+            *self.omega_ref,
+            self.pointing_error,
+            self.star_sun_margin,
+            self.star_earth_margin,
+            self.payload_on,
+            *self.unit_failed,
+            self.cmd_last_seq,
+            int(self.cmd_last_status),
+            self.queue_depth,
+            *self.event_kind,
+            *self.event_arg,
+            *self.event_detail,
         )
 
     @classmethod
@@ -438,4 +830,19 @@ class Telemetry:
             cov=np.array(v[17:38]),
             nis=v[38],
             nis_dof=v[39],
+            system_mode=SystemMode(v[40]),
+            adcs_mode=AdcsMode(v[41]),
+            q_ref=np.array(v[42:46]),
+            omega_ref=np.array(v[46:49]),
+            pointing_error=v[49],
+            star_sun_margin=v[50],
+            star_earth_margin=v[51],
+            payload_on=v[52],
+            unit_failed=np.array(v[53:64], dtype=bool),
+            cmd_last_seq=v[64],
+            cmd_last_status=CommandStatus(v[65]),
+            queue_depth=v[66],
+            event_kind=np.array(v[67:71], dtype=int),
+            event_arg=np.array(v[71:75], dtype=int),
+            event_detail=np.array(v[75:79], dtype=int),
         )

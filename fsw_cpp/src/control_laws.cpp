@@ -21,15 +21,33 @@ Quat attitude_error(const Quat& q_target, const Quat& q, bool normalize = false)
 }  // namespace
 
 void Controller::init(const FswParams& p) {
-    law_ = p.control;
-    kp_ = p.ctrl_kp;
-    kd_ = p.ctrl_kd;
-    gain_ = p.ctrl_gain;
-    m_max_ = p.ctrl_m_max;
-    rate_ = p.ctrl_rate;
-    period_ = p.ctrl_period;
+    LawConfig c;
+    c.law = p.control;
+    c.kp = p.ctrl_kp;
+    c.kd = p.ctrl_kd;
+    c.gain = p.ctrl_gain;
+    c.m_max = p.ctrl_m_max;
+    c.rate = p.ctrl_rate;
+    c.period = p.ctrl_period;
+    c.spin = p.ctrl_spin;
+    c.spin_axis = Vec3(p.array_axis[0], p.array_axis[1], p.array_axis[2]);
+    Mat3 I;
     for (Eigen::Index i = 0; i < 3; ++i)   // row by row on the wire; see MekfEstimator::init
-        for (Eigen::Index j = 0; j < 3; ++j) I_(i, j) = p.inertia[static_cast<std::size_t>(3 * i + j)];
+        for (Eigen::Index j = 0; j < 3; ++j) I(i, j) = p.inertia[static_cast<std::size_t>(3 * i + j)];
+    configure(c, I);
+}
+
+void Controller::configure(const LawConfig& c, const Mat3& inertia) {
+    law_ = c.law;
+    kp_ = c.kp;
+    kd_ = c.kd;
+    gain_ = c.gain;
+    m_max_ = c.m_max;
+    rate_ = c.rate;
+    period_ = c.period;
+    spin_ = c.spin;
+    spin_axis_ = unit(c.spin_axis);
+    I_ = inertia;
     has_b_prev_ = false;
     clock_ = 0.0;
 }
@@ -44,6 +62,7 @@ ControlOutput Controller::step(const ControlInputs& in) {
         case ControlLawKind::PD_MAGNETIC: return pd_magnetic(in);
         case ControlLawKind::PD_WHEELS: return pd_wheels(in);
         case ControlLawKind::CAL_MANEUVER: return cal_maneuver(in);
+        case ControlLawKind::SUN_SAFE: return sun_safe(in);
     }
     return {};   // not reached; some compilers warn without it
 }
@@ -107,7 +126,18 @@ ControlOutput Controller::pd_wheels(const ControlInputs& in) const {
     const Vec3& w = in.omega;   // a const reference: another name for in.omega, no copy
     const Vec3& h = in.h_wheels;
     const Vec3 Iw = I_ * w;
-    out.wheel_torque = -clip_norm(kp_ * q_e.head<3>(), kd_ * rate_) - kd_ * w + w.cross(Iw + h);
+    if (!in.has_ref) {
+        out.wheel_torque = -clip_norm(kp_ * q_e.head<3>(), kd_ * rate_) - kd_ * w + w.cross(Iw + h);
+    } else {
+        // Tracking a moving reference: damp the rate error against the reference rate and
+        // add the torque its acceleration needs (feedforward), so the feedback terms only
+        // correct model error.  q_e maps body to reference axes, so its inverse rotation
+        // takes the reference's rate into body axes.
+        const Vec3 w_ref = quat_rotate_inv(q_e, in.omega_ref);
+        const Vec3 w_dot_ref = quat_rotate_inv(q_e, in.omega_dot_ref);
+        out.wheel_torque = -clip_norm(kp_ * q_e.head<3>(), kd_ * rate_) - kd_ * (w - w_ref) + I_ * w_dot_ref +
+                           w.cross(Iw + h);
+    }
     const double B2 = in.B.squaredNorm();
     // The dump dipole gives an external torque −k_dump h⊥ that bleeds stored momentum.
     const Vec3 dump = B2 > 1e-20 ? Vec3(gain_ * h.cross(in.B) / B2) : Vec3::Zero();
@@ -134,6 +164,31 @@ ControlOutput Controller::cal_maneuver(const ControlInputs& in) {
     const Vec3& w = in.omega;
     const Vec3 Iw = I_ * w;
     out.wheel_torque = I_ * w_dot_cmd - kd_ * (w - w_cmd) + w.cross(Iw + in.h_wheels);
+    return out;
+}
+
+// Sun-safe spin with magnetorquers only:
+//   m = −k (ḃ − b × ω* A) + b × τ_p / |b|²,   τ_p = Kp (ŝ − (ŝ·A) A)
+// With ω = ω*·A the body-frame field turns as ḃ = b × ω, so the first term is zero at
+// the target spin and damps every other motion.  τ_p turns the angular momentum toward
+// the Sun (dH/dt = τ); it is normal to A, so it steers the spin axis without changing the
+// spin.  In eclipse there is no ŝ and the spin's stiffness holds the axis in space.
+ControlOutput Controller::sun_safe(const ControlInputs& in) {
+    ControlOutput out;
+    const bool first = !has_b_prev_;
+    const Vec3 b_prev = b_prev_;
+    b_prev_ = in.B;                      // stored before the checks, as in Python
+    has_b_prev_ = true;
+    const double B2 = in.B.squaredNorm();
+    if (first || B2 < 1e-20) return out;
+    const Vec3 bdot = (in.B - b_prev) / in.dt;
+    Vec3 m = -gain_ * (bdot - in.B.cross(spin_ * spin_axis_));
+    if (in.has_sun) {
+        const Vec3 s = unit(in.sun);
+        const Vec3 tau = kp_ * (s - s.dot(spin_axis_) * spin_axis_);
+        m = m + in.B.cross(tau) / B2;
+    }
+    out.dipole = clip_norm(m, m_max_);
     return out;
 }
 

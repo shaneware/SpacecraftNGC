@@ -15,7 +15,7 @@ The C++ has three purposes:
 
 1. **Show flight-software practice in working code**: fixed memory, no exceptions, every input checked at the boundary, the same output for the same input.
 2. **Run inside the simulator** in place of the Python (*software in the loop*, SIL). Plots, scenarios, Monte Carlo and requirement checks then run on the C++ with no other change.
-3. **Prove the port is right.** A back-to-back test feeds the C++ exactly the inputs a Python run saw and compares every output. The two agree to about 1e-14.
+3. **Prove the port is right.** A back-to-back test feeds the C++ exactly the inputs a Python run saw and compares every output. The two agree to within 1e-11, and every mode decision and event is identical.
 
 Every C++ file explains its math, physics and control theory, and the C++ traps at the line where they occur. Reading the source is meant to teach both.
 
@@ -24,10 +24,11 @@ Every C++ file explains its math, physics and control theory, and the C++ traps 
 | Area | Implemented in C++ |
 |---|---|
 | Estimators | Perfect knowledge (truth, for control studies); rate from gyro with TRIAD or QUEST attitude; the multiplicative extended Kalman filter (MEKF) with star-tracker, Sun-sensor and magnetometer updates and gyro-bias estimation |
-| Control laws | Free tumble, B-dot detumbling, gyro rate damping, PD pointing with magnetorquers, PD pointing with reaction wheels, calibration maneuver |
+| Control laws | Free tumble, B-dot detumbling, gyro rate damping, PD pointing with magnetorquers, PD pointing with reaction wheels, calibration maneuver, sun-safe |
+| Mode manager | System and ADCS modes as constexpr tables; guidance (two-vector targets, rate- and acceleration-limited slews, keep-out checks); a 16-slot time-tagged command queue; FDIR monitors, isolation and responses; allocation to each rod and wheel |
 | Onboard models | IGRF geomagnetic field up to degree 13, or a fixed dipole; Sun direction; Greenwich sidereal time |
 | Attitude math | Quaternions, TRIAD, QUEST, attitude covariance from vector measurements |
-| Configuration | One parameter table (`FswParams`, 3,541 bytes), sent once at start, as a ground station would uplink it |
+| Configuration | One parameter table (`FswParams`, 4,220 bytes), sent once at start, as a ground station would uplink it |
 
 **Flight rules it follows**
 
@@ -69,7 +70,7 @@ The pipe costs almost all of the 0.42 ms, and a whole simulation step takes far 
 
 - The C++ is compiled for Linux, so it runs natively on Linux and the Raspberry Pi, and inside WSL on Windows. Python starts it as a separate program (`wsl.exe -e .../ngc_fsw`) and talks to it over standard input and output.
 - **Framing:** each message is preceded by its id as a little-endian 16-bit integer. Every message has a fixed size, so the id also gives the length.
-- **Per step:** 357 bytes go in (SensorFrame 2 + 321, GroundCommand 2 + 32) and 337 come out (ActuatorCommand 2 + 48, Telemetry 2 + 285).
+- **Per step:** 437 bytes go in (SensorFrame 2 + 355, GroundCommand 2 + 78) and 543 come out (ActuatorCommand 2 + 145, Telemetry 2 + 394).
 - **The C++ reads only bytes.** It never sees the Python configuration. `spacecraft_ngc/fsw/uplink.py` turns a run's configuration into the `FswParams` table, as a ground system would. That covers filter noise from datasheets, IGRF coefficients for the epoch's date, and gains in SI units.
 - **Process exit codes:** 0 at the end of input, 2 for a malformed stream, 3 for a rejected parameter table. Messages for people go to stderr only.
 
@@ -112,7 +113,7 @@ Run these from the repository root with the virtual environment active.
 
 ```bash
 python -m spacecraft_ngc.fsw.cpp build     # compile only what changed; prints the process's Linux path
-python -m spacecraft_ngc.fsw.cpp test      # compile, then run the 31 GoogleTest tests
+python -m spacecraft_ngc.fsw.cpp test      # compile, then run the 44 GoogleTest tests
 python -m spacecraft_ngc.fsw.cpp bench     # time 2,000 steps through the pipe
 
 python -m spacecraft_ngc.fsw.back_to_back  # compare C++ with Python: 9 estimator/law pairings, about 2 minutes
@@ -228,7 +229,7 @@ with open('verify-artifacts/stream.bin', 'wb') as f:
 ~/.cache/spacecraftngc/fsw_cpp-build/ngc_fsw < verify-artifacts/stream.bin > verify-artifacts/replies.bin
 echo $?                                            # 0
 wc -c verify-artifacts/stream.bin verify-artifacts/replies.bin
-#  24963 = 2 + 3541 + 60 × 357       20223 = 2 + 1 + 60 × 337
+#  26442 = 2 + 4220 + 60 × 437       32583 = 2 + 1 + 60 × 543
 ```
 
 `verify-artifacts/` is ignored by git. The build keeps debug symbols (`-O2 -g`), so `gdb --args ~/.cache/spacecraftngc/fsw_cpp-build/ngc_fsw` can step through a step with `run < verify-artifacts/stream.bin`. Install gdb first with `sudo apt-get install gdb`.
@@ -250,7 +251,7 @@ You do not need to rebuild before a GUI or Python run. The simulator keeps a fin
 3. Map it in `spacecraft_ngc/fsw/uplink.py`. Until you do, choosing it with the C++ target raises `ValueError: The C++ flight software has no X ... yet.`
 4. Write the C++ in `fsw_cpp/src/`, add a `case` to the `switch` in `fsw.cpp` or `control_laws.cpp`, and add unit tests in `fsw_cpp/tests/`.
 5. Add a pairing to `cases()` in `spacecraft_ngc/fsw/back_to_back.py`, and check that the printed knowledge sources show the new code paths ran.
-6. Add the new kind to the loop in `Fsw.AllocatesNothingAfterInit` (`fsw_cpp/tests/test_fsw.cpp`).
+6. Add the new kind to the loop in `Fsw.AllocatesNothingAfterInit`, and to `Modes.AllocateNothingAfterInit` if the mode manager can select it (`fsw_cpp/tests/test_fsw.cpp`).
 
 The C++ uses a `switch` on the kind instead of virtual classes. The `Fsw` object then has a fixed size (10,944 bytes, measured) known at compile time, and needs no heap.
 
@@ -267,7 +268,12 @@ Start with the files at the top of this table. Each builds on the ones above it.
 | `src/attitude_determination.cpp` | TRIAD and QUEST (Wahba's problem through an eigenvalue problem) |
 | `src/mekf.cpp` | The MEKF: propagation, Joseph-form update, the aliasing error in `P = 0.5 * (P + P.transpose())`, why `auto` with an Eigen expression is a trap |
 | `src/estimators.cpp` | How sensors become attitude knowledge, and the order of fallbacks |
-| `src/control_laws.cpp` | B-dot, rate damping, PD pointing, the calibration maneuver |
+| `src/control_laws.cpp` | B-dot, rate damping, PD pointing, the calibration maneuver, sun-safe |
+| `src/modes.cpp`, `include/ngc/modes.hpp` | The mode manager: constexpr allowed-mode tables checked by `static_assert`, the step order (commands, FDIR, transitions, guidance, control), why mode state is plain enums and not a class hierarchy |
+| `src/guidance.cpp` | Two-vector attitudes, the slew limiter, orbit prediction for keep-out checks |
+| `src/commands.cpp` | A fixed-capacity queue sorted by execution time; checks on receipt and on execution |
+| `src/fdir.cpp` | Monitors with persistence counters; isolation masks a unit before the estimator sees it |
+| `src/allocation.cpp` | Wheel torques by pseudo-inverse of the healthy wheels' axes, rod dipoles by projection |
 | `src/fsw.cpp`, `include/ngc/fsw.hpp` | Validation at the boundary, errors as values, deleted copy operations, no heap after init |
 | `app/fsw_process.cpp` | Framing, static storage, stdout buffering (why every reply is flushed) |
 | `tests/test_fsw.cpp` | How to prove "no allocation" with a counting `operator new`, and a test that proves the counter works |
@@ -292,6 +298,5 @@ Start with the files at the top of this table. Each builds on the ones above it.
 
 - **Uploading ground calibrations.** `FswParams` has room for them. Applying them needs constant sensor errors that persist from run to run (Phase 5).
 - **A delta-angle IMU interface** (rotation accumulated between samples, instead of a rate).
-- **Allocation to individual rods and wheels inside the flight software** (Phase 4, with actuator health).
 - **On the flight computer**: the Raspberry Pi, a CRC on each message, and resynchronization after a lost byte (Phase 7).
 - **Static analysis** (clang-tidy) to enforce the rules that are now written in comments.

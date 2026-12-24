@@ -34,6 +34,7 @@ from .physics.magnetorquer import MagnetorquerAssembly, default_rods
 from .physics.orbit import MU_EARTH
 from .physics.reaction_wheel import WheelAssembly, default_wheels
 from .sensors import default_sensors
+from .fsw.messages import AdcsMode, FswEvent, Monitor, Opcode
 from .simulation import SimConfig, run_simulation
 
 
@@ -58,6 +59,13 @@ def reference_config(**overrides) -> SimConfig:
                 sensors=default_sensors(lengths), orbital_elements=m.orbit, epoch_jd=m.epoch_jd)
     base.update(overrides)
     return SimConfig(**base)
+
+
+def flight_config(**overrides) -> SimConfig:
+    """The reference mission as flown: the RefSat-6 flight layout and the MEKF, with overrides."""
+    from .layouts import apply_layout
+    return replace(apply_layout(reference_config(), 'RefSat-6 flight layout'), estimator=MekfEstimator(),
+                   **overrides)
 
 
 def _three_sigma(x: np.ndarray) -> float:
@@ -86,7 +94,7 @@ def check_detumble() -> CheckResult:
 
 
 def _hold(estimator, **kw):
-    """One orbit holding the epoch attitude with wheels (inertial hold: nadir tracking is Phase 4)."""
+    """One orbit holding the epoch attitude with wheels, on the original reference spacecraft."""
     cfg = reference_config(control=PDWheels(**kw.pop('law', {})), estimator=estimator,
                            wheels=WheelAssembly(default_wheels()), omega0=np.zeros(3),
                            duration_s=kw.pop('duration_s', orbit_period_s()), dt_out=kw.pop('dt_out', 5.0), **kw)
@@ -107,11 +115,12 @@ def check_pointing_hold() -> CheckResult:
 
 @lru_cache(maxsize=1)
 def _mekf_hold():
-    return _hold(MekfEstimator())
+    """One orbit of nadir pointing (mission phase 4) on the flight layout: the imaging attitude family."""
+    return _modes_run(4, orbit_period_s())
 
 
 def check_knowledge_hold() -> CheckResult:
-    """ADCS-003 (preliminary): knowledge error of the MEKF with the default sensors, over a whole orbit."""
+    """ADCS-003: knowledge error of the MEKF over a whole orbit of nadir pointing, the attitude imaging starts from."""
     cfg, r = _mekf_hold()
     err = _three_sigma(r.knowledge_error_deg)
     sources = np.array(r.q_source_hist)
@@ -119,9 +128,8 @@ def check_knowledge_hold() -> CheckResult:
                       for src in sorted(set(sources), key=lambda x: -np.mean(sources == x)))
     blind = ', '.join(f'{name}: {", ".join(reasons)}' for name, reasons in r.unavailable_reasons.items() if reasons)
     return CheckResult(err <= 0.015, f'{err:.3f}° (3σ knowledge error)',
-                       f'MEKF, last update from {share}.  Unavailable: {blind}.  Star-tracker updates meet '
-                       'the budget; outages are bridged with sun and magnetometer at ~0.15°.  Nadir pointing '
-                       'keeps the tracker off the Earth (Phase 4).')
+                       f'RefSat-6 flight layout in nadir pointing (star tracker toward zenith).  MEKF, last '
+                       f'update from {share}.  Unavailable: {blind or "none"}.')
 
 
 def check_mekf_consistency() -> CheckResult:
@@ -241,6 +249,135 @@ def check_sim_impulse(duration_s: float = 600.0) -> CheckResult:
                        f'|impulse| {np.linalg.norm(impulse):.2e} N·m·s over {duration_s:.0f} s at 300 km')
 
 
+# --------------------------------------------------------------------------- modes and operations (Phase 4)
+# On the RefSat-6 flight layout, through the mode manager: each run starts in a mission
+# phase's state, and a scripted ground sends commands at set times (or none at all).
+
+def _modes_run(phase: int, duration_s: float, script=(), start=None, **overrides):
+    """A run from `phase`'s state; `start` = (q0, ω0) replaces that state (mission_config sets it)."""
+    from .ops.phases import mission_config
+    from .ops.segment import ScriptedGround
+    cfg = mission_config(flight_config(**overrides), phase, phase)
+    cfg = replace(cfg, duration_s=duration_s, ground=ScriptedGround(tuple(script), stations=(), need_contact=False))
+    if start is not None:
+        cfg = replace(cfg, q0=np.asarray(start[0], float), omega0=np.asarray(start[1], float))
+    return cfg, _run(cfg, seed=1)
+
+
+def _last_orbit_sun_safe(r) -> tuple[float, float]:
+    """
+    (largest array–Sun angle in sunlight, net energy in Wh) over the last orbit.  Energy,
+    not the change in charge: a full battery cannot charge further, yet is power positive.
+    """
+    last = r.t >= r.t[-1] - orbit_period_s()
+    lit = last & ~r.eclipse_hist & (r.adcs_mode_hist == AdcsMode.SUN_SAFE)
+    worst = float(np.nanmax(r.angle_error_hist[lit])) if lit.any() else float('nan')
+    dt = np.diff(r.t, prepend=r.t[0])
+    net_Wh = float(np.sum(((r.power_in_hist - r.load_hist) * dt)[last]) / 3600.0)
+    return worst, net_Wh
+
+
+def check_separation_recovery() -> CheckResult:
+    """MIS-004: from 5 °/s tip-off, with no ground contact, to sun-safe and charging."""
+    period = orbit_period_s()
+    cfg, r = _modes_run(1, 5 * period, omega0=np.radians([5.0, -5.0, 5.0]))
+    entered = [t for t, k, a, _ in r.events if k == FswEvent.ADCS_MODE and a == AdcsMode.SUN_SAFE]
+    if not entered:
+        return CheckResult(False, 'never reached SUN_SAFE in 5 orbits')
+    worst, net = _last_orbit_sun_safe(r)
+    commands = sum(1 for _, k, _, _ in r.events if k == FswEvent.COMMAND)
+    ok = worst <= 30.0 and net > 0.0 and commands == 0
+    return CheckResult(ok, f'sun-safe at {entered[0] / period:.2f} orbits; last orbit {worst:.1f}°, '
+                           f'{net:+.1f} Wh',
+                       f'tip-off 5 °/s per axis, no ground contact, {commands} commands; detumble then sun-safe '
+                       f'are autonomous.  Last orbit: largest array–Sun angle in sunlight, and net energy; '
+                       f'lowest charge {r.soc_hist.min():.0%}.')
+
+
+def check_sun_safe() -> CheckResult:
+    """ADCS-008: from the array turned away from the Sun, with the gyro, star tracker and a wheel failed."""
+    from .faults import fault
+    from .fsw import guidance as g
+    from .fsw.uplink import fsw_params
+    from .ops.phases import mission_config
+    from .physics.orbit import elements_to_eci
+    from .utils.frames import sun_vector_eci
+    from .utils.quaternions import quat_mult
+    period = orbit_period_s()
+    base = mission_config(flight_config(), 2, 2)
+    L = g.Layout(fsw_params(base))
+    r0, _ = elements_to_eci(base.orbital_elements)
+    away = g.unit(np.cross(L.array, [1.0, 0.0, 0.0]) if abs(L.array[0]) < 0.9 else np.cross(L.array, [0, 0, 1.0]))
+    tilt = np.concatenate([np.sin(np.radians(75.0)) * away, [np.cos(np.radians(75.0))]])   # 150° about `away`
+    q0 = quat_mult(g.sun_point(L, r0, sun_vector_eci(0.0, base.epoch_jd)), tilt)
+    faults = (fault('gyro_failure', start_s=0.0), fault('star_tracker_loss', start_s=0.0),
+              fault('wheel_failure', start_s=0.0, mode='off'))
+    cfg, r = _modes_run(2, 3 * period, faults=faults, start=(q0, np.zeros(3)))
+    worst, net = _last_orbit_sun_safe(r)
+    start = float(r.angle_error_hist[np.flatnonzero(r.adcs_mode_hist == AdcsMode.SUN_SAFE)[0]])
+    return CheckResult(worst <= 30.0 and net > 0.0, f'{worst:.1f}° (largest in sunlight, 3rd orbit)',
+                       f'starts {start:.0f}° from the Sun with the gyro, star tracker and a wheel failed; '
+                       f'net energy over the last orbit {net:+.1f} Wh.')
+
+
+def check_slew_settle() -> CheckResult:
+    """
+    ADCS-005: a commanded 30° slew, settled within 0.1° (true attitude), timed from the
+    command.  From nadir pointing, where the star tracker looks near zenith: a 30° roll
+    of the nadir attitude at the command time, held inertially.
+    """
+    from .fsw import guidance as g
+    from .fsw.uplink import fsw_params
+    from .ops.phases import mission_config
+    from .ops.segment import Scripted
+    from .physics.orbit import elements_to_eci
+    from .utils.frames import sun_vector_eci
+    from .utils.quaternions import attitude_error_angle_deg, quat_mult
+    t_cmd = 100.0
+    base = mission_config(flight_config(), 4, 4)
+    r, v = elements_to_eci(base.orbital_elements)
+    r, _ = g.predict(r, v, t_cmd)
+    q_nadir = g.nadir(g.Layout(fsw_params(base)), r, sun_vector_eci(t_cmd, base.epoch_jd))
+    axis = np.array([1.0, 0.0, 0.0])                                   # roll about the track axis
+    q_tgt = quat_mult(q_nadir, np.concatenate([np.sin(np.radians(15.0)) * axis, [np.cos(np.radians(15.0))]]))
+    _, r = _modes_run(4, 600.0, [Scripted(t_cmd, Opcode.SET_INERTIAL_TARGET, arg=tuple(q_tgt))])
+    err = np.array([attitude_error_angle_deg(q, q_tgt) for q in r.q_hist])
+    inside = np.flatnonzero((err <= 0.1) & (r.t >= t_cmd))
+    if not len(inside):
+        return CheckResult(False, 'never within 0.1°', f'final error {err[-1]:.3f}°')
+    reached = float(r.t[inside[0]] - t_cmd)
+    hold = _three_sigma(err[inside[0]:])                    # 'settled' means it then stays within 0.1°
+    know = _three_sigma(r.knowledge_error_deg[inside[0]:])
+    return CheckResult(reached <= 120.0 and hold <= 0.1, f'within 0.1° at {reached:.0f} s; holds {hold:.3f}° (3σ)',
+                       f'30° roll from nadir pointing, wheels and MEKF.  Rest to rest at 0.5 °/s and 0.05 °/s² '
+                       f'takes 70 s.  Knowledge error after it {know:.3f}° (3σ), so the hold error is control: '
+                       'the PD steady-state error found under ADCS-002 (integral action, Phase 5).')
+
+
+_FAULT_CASES = (   # (fault key, kwargs, monitor that must trip, ADCS mode at the end)
+    ('gyro_failure', {}, 'IMU_NO_DATA', 'SUN_SAFE'),
+    ('mag_stuck', {}, 'MAG_FROZEN', 'NADIR'),
+    ('star_tracker_loss', {}, 'STAR_NO_SOLUTION', 'NADIR'),
+    ('wheel_failure', {}, 'WHEEL_MISMATCH', 'SUN_SAFE'),
+)
+
+
+def check_fault_response() -> CheckResult:
+    """ADCS-013: each fault, injected in nadir pointing, found within 3 minutes and contained."""
+    from .faults import fault
+    start, rows, found_s, ok = 100.0, [], [], True
+    for key, kw, monitor, end_mode in _FAULT_CASES:
+        _, r = _modes_run(4, 900.0, faults=(fault(key, start_s=start, **kw),))
+        trips = [t for t, k, a, _ in r.events if k == FswEvent.FAULT and Monitor(a).name == monitor]
+        found = trips[0] - start if trips else None
+        final = AdcsMode(int(r.adcs_mode_hist[-1])).name
+        ok &= found is not None and found <= 180.0 and final == end_mode
+        if found is not None:
+            found_s.append(found)
+        rows.append(f'{key}: {monitor} {"never" if found is None else f"+{found:.0f} s"} → {final}')
+    return CheckResult(ok, f'slowest detection {max(found_s, default=float("nan")):.0f} s', '; '.join(rows))
+
+
 def check_cpp_back_to_back() -> CheckResult:
     """SIM-004: replay Python runs' inputs into the C++ flight software; every output must agree."""
     from .fsw import back_to_back as bb
@@ -270,6 +407,10 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'sim_igrf': check_sim_igrf,
     'sim_impulse': check_sim_impulse,
     'cpp_back_to_back': check_cpp_back_to_back,
+    'separation_recovery': check_separation_recovery,
+    'sun_safe': check_sun_safe,
+    'slew_settle': check_slew_settle,
+    'fault_response': check_fault_response,
 }
 FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse')
 

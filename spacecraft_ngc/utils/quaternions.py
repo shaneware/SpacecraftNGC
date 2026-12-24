@@ -188,9 +188,14 @@ def quat_kinematics_deriv(q: np.ndarray, omega_body: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def quat_angle(q: np.ndarray) -> float:
-    """Return the rotation angle (radians) represented by quaternion q."""
-    w = np.clip(q[3], -1.0, 1.0)
-    return 2.0 * np.arccos(abs(w))
+    """
+    Return the rotation angle (radians) represented by quaternion q.
+
+    2·atan2(|v|, |w|), not 2·acos(|w|): near zero angle w ≈ 1 and acos turns a rounding
+    error of 1e-16 in w into an angle error of about 1e-8 rad.  atan2 keeps full relative
+    precision at every angle.
+    """
+    return 2.0 * np.arctan2(np.linalg.norm(q[:3]), abs(q[3]))
 
 
 def attitude_error_angle_deg(q_current: np.ndarray, q_desired: np.ndarray) -> float:

@@ -64,16 +64,16 @@ class WheelAssembly:
         """3 × n matrix of wheel spin axes (body frame)."""
         return np.column_stack([w.axis_body for w in self.wheels]) if self.wheels else np.zeros((3, 0))
 
-    def motor_torques(self, tau_body_wanted: np.ndarray, h: np.ndarray) -> np.ndarray:
+    def deliver(self, u_commanded: np.ndarray, h: np.ndarray) -> np.ndarray:
         """
-        Per-wheel motor torque u that delivers tau_body_wanted to the bus (bus gets −A·u),
-        limited by each wheel's torque and momentum limits.
+        Motor torque each wheel actually applies (ḣ = u; the bus feels −A·u) for the flight
+        software's per-wheel command, limited by each wheel's torque and momentum limits.
+        The flight software allocates (fsw/allocation.py); the hardware only saturates.
         """
         if not self.wheels:
             return np.zeros(0)
-        u = -np.linalg.pinv(self.axes) @ tau_body_wanted
         tau_max = np.array([w.tau_max for w in self.wheels])
-        return self.momentum_rate(np.clip(u, -tau_max, tau_max), h)
+        return self.momentum_rate(np.clip(u_commanded, -tau_max, tau_max), h)
 
     def momentum_rate(self, u: np.ndarray, h: np.ndarray) -> np.ndarray:
         """ḣ actually achieved: zero for a wheel already at its momentum limit in u's direction."""

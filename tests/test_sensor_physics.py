@@ -53,7 +53,7 @@ class Wheels(unittest.TestCase):
 
     def test_torque_and_momentum_limits(self):
         wheels = WheelAssembly(default_wheels())
-        u = wheels.motor_torques(np.array([1.0, 0.0, 0.0]), np.zeros(3))
+        u = wheels.deliver(np.array([1.0, 0.0, 0.0]), np.zeros(3))
         self.assertAlmostEqual(abs(u[0]), wheels.wheels[0].tau_max)      # torque limit
         h_full = np.array([w.h_max for w in wheels.wheels])
         self.assertEqual(wheels.momentum_rate(np.array([1e-3, 1e-3, 1e-3]), h_full).tolist(), [0, 0, 0])
