@@ -1,6 +1,7 @@
 """
 Simulation control panel: scenario, orbit and fidelity, control law, state
-estimator, sensor error models, analysis settings, initial conditions.
+estimator, sensor error models, mission operations, injected faults, analysis
+settings, initial conditions.
 """
 
 import tkinter as tk
@@ -13,8 +14,14 @@ from ..buses import apply_preset
 from ..catalog import DATASHEETS
 from ..control.laws import CONTROL_LAWS
 from ..estimation import ESTIMATORS
+from ..faults import FAULT_TYPES
 from ..fidelity import FIDELITIES, FIDELITY_NOTES
+from ..fsw.modes import ModeConfig
 from ..fsw.runtime import FSW_TARGETS
+from ..layouts import LAYOUTS
+from ..ops.ground import GROUND_STATIONS, IMAGING_TARGETS
+from ..ops.phases import PHASES, MissionOperations, mission_config
+from ..physics.power import PowerSystem
 from ..params import tunable_fields
 from ..physics.disturbances import DISTURBANCES
 from ..physics.orbit import OrbitalElements
@@ -67,19 +74,26 @@ class SimControlPanel(ttk.Frame):
       • Orbit — orbital elements, epoch, duration, output step, fidelity
       • Control — control law and gains, state estimator and feedback switches
       • Sensors — each sensor's product, on/off, error model
+      • Mission — fly mission phases with the mode manager and a ground team; the
+        hardware layout, stations, targets, mode, operations and battery parameters
+      • Faults — faults to inject, each on/off with its start time and parameters
       • one tab per analysis that has parameters (e.g. Monte Carlo)
       • Init State — initial attitude, rates, wheel momentum, desired attitude
 
     `sensors` (list) and `wheels` (WheelAssembly) are shared with the
     spacecraft panel, which owns placement; `on_hardware_change` tells it to redraw.
+    `on_layout(name)` installs a hardware layout on the spacecraft and returns its payload.
     """
 
-    def __init__(self, parent, sensors: list, wheels, sc_props, on_hardware_change=None, **kwargs):
+    def __init__(self, parent, sensors: list, wheels, sc_props, on_hardware_change=None, on_layout=None,
+                 **kwargs):
         super().__init__(parent, **kwargs)
         self.sensors = sensors
         self.wheels = wheels
         self.sc_props = sc_props
         self.on_hardware_change = on_hardware_change or (lambda: None)
+        self.on_layout = on_layout or (lambda name: None)
+        self.payload = None             # from the last layout applied; None = the default payload axes
         self._build_ui()
 
     def _build_ui(self):
@@ -103,6 +117,10 @@ class SimControlPanel(ttk.Frame):
         self._build_ctrl_tab()
         self._sensor_tab = tab('Sensors', scroll=True)
         self.refresh_sensors()
+        self._mission_tab = tab('Mission', scroll=True)
+        self._build_mission_tab()
+        self._fault_tab = tab('Faults', scroll=True)
+        self._build_fault_tab()
 
         self._analysis_forms = {}
         for cls in ANALYSES:
@@ -173,6 +191,17 @@ class SimControlPanel(ttk.Frame):
             var.set(scn.disturbances is None or key in scn.disturbances)
         self.duration_var.set(scn.duration_s)
         self.dt_var.set(scn.dt_out)
+        if scn.layout:
+            self.layout_var.set(scn.layout)
+            self._apply_layout()
+            self.sensors[:] = scn.apply_sensors(self.sensors)
+        self.mission_var.set(scn.mission is not None)
+        if scn.mission is not None:
+            self.first_phase_var.set(self._phase_labels[scn.mission[0] - 1])
+            self.last_phase_var.set(self._phase_labels[scn.mission[1] - 1])
+        for cls, form in self._fault_forms.items():
+            kw = scn.faults.get(cls.key)
+            form.load(cls() if kw is None else cls(enabled=True, **kw))
         self.refresh_sensors()
         self.on_hardware_change()
 
@@ -335,6 +364,104 @@ class SimControlPanel(ttk.Frame):
         return updated
 
     # ------------------------------------------------------------------
+    # Mission tab: phases, hardware layout, ground segment, mode manager, battery
+    # ------------------------------------------------------------------
+
+    def _build_mission_tab(self):
+        f = self._mission_tab
+        _heading(f, "Mission Operations", 0)
+        self.mission_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text="Fly mission phases with the mode manager", variable=self.mission_var).grid(
+            row=1, column=0, columnspan=2, sticky='w')
+        ttk.Label(f, text="Off: one control law from the Control tab.  On: the flight software picks its "
+                          "modes, a ground team commands it during contacts, and the phases set the initial "
+                          "state and the duration (Init State and Orbit → duration are ignored).",
+                  font=('Helvetica', 7), wraplength=280, justify='left').grid(row=2, column=0, columnspan=2,
+                                                                              sticky='w')
+        self._phase_labels = [f'{p.number} · {p.name}' for p in PHASES]
+        self.first_phase_var = tk.StringVar(value=self._phase_labels[0])
+        self.last_phase_var = tk.StringVar(value=self._phase_labels[-1])
+        for r, (label, var) in enumerate((('From phase', self.first_phase_var),
+                                          ('Through phase', self.last_phase_var)), start=3):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky='w', pady=1)
+            ttk.Combobox(f, textvariable=var, values=self._phase_labels, state='readonly', width=26).grid(
+                row=r, column=1, sticky='ew', padx=4)
+
+        _separator(f, 5)
+        _heading(f, "Hardware Layout", 6)
+        self.layout_var = tk.StringVar(value=next(iter(LAYOUTS)))
+        row = ttk.Frame(f)
+        row.grid(row=7, column=0, columnspan=2, sticky='ew')
+        ttk.Combobox(row, textvariable=self.layout_var, values=list(LAYOUTS), state='readonly',
+                     width=24).pack(side='left', fill='x', expand=True)
+        ttk.Button(row, text='Apply Layout', command=self._apply_layout).pack(side='left', padx=4)
+        self._layout_note = ttk.Label(f, text="Sensors, solar array, payload, rods and wheels.  Guidance "
+                                              "needs the payload and star-tracker axes.",
+                                      font=('Helvetica', 7), wraplength=280, justify='left')
+        self._layout_note.grid(row=8, column=0, columnspan=2, sticky='w')
+
+        _separator(f, 9)
+        _heading(f, "Ground Stations", 10)
+        self._station_vars = {}
+        row = 11
+        for i, st in enumerate(GROUND_STATIONS.values()):
+            self._station_vars[st.name] = var = tk.BooleanVar(value=i < 2)
+            ttk.Checkbutton(f, text=f"{st.name}  ({st.lat_deg:.0f}°, {st.lon_deg:.0f}°)", variable=var).grid(
+                row=row, column=0, columnspan=2, sticky='w')
+            row += 1
+
+        _heading(f, "Imaging Targets", row)
+        self._targets = list(IMAGING_TARGETS.values())
+        self._target_list = tk.Listbox(f, selectmode='extended', height=6, exportselection=False,
+                                       bg='#2a2a3e', fg='#cdd6f4', font=('Helvetica', 8))
+        for x in self._targets:
+            self._target_list.insert('end', f"{x.name}  ({x.lat_deg:.1f}°, {x.lon_deg:.1f}°)")
+        self._target_list.selection_set(0, 'end')
+        self._target_list.grid(row=row + 1, column=0, columnspan=2, sticky='ew')
+        ttk.Label(f, text="Ctrl-click to choose; the planner uses the selected ones.",
+                  font=('Helvetica', 7)).grid(row=row + 2, column=0, columnspan=2, sticky='w')
+        row += 3
+
+        _separator(f, row)
+        _heading(f, "Operations", row + 1)
+        self._ops_form = ParamForm(f, MissionOperations, row=row + 2)
+        row = self._ops_form.next_row
+        _separator(f, row)
+        _heading(f, "Mode Manager, Guidance and FDIR", row + 1)
+        self._mode_form = ParamForm(f, ModeConfig, row=row + 2,
+                                    skip=('initial_system_mode', 'initial_adcs_mode'))
+        row = self._mode_form.next_row
+        _separator(f, row)
+        _heading(f, "Battery and Loads (every run)", row + 1)
+        self._power_form = ParamForm(f, PowerSystem, row=row + 2)
+        f.columnconfigure(1, weight=1)
+
+    def _apply_layout(self):
+        self.payload = self.on_layout(self.layout_var.get())
+        self.refresh_sensors()
+
+    def _phase_number(self, var) -> int:
+        return self._phase_labels.index(var.get()) + 1
+
+    # ------------------------------------------------------------------
+    # Faults tab: one block per fault type
+    # ------------------------------------------------------------------
+
+    def _build_fault_tab(self):
+        f = self._fault_tab
+        ttk.Label(f, text="Faults act on the hardware (truth); the flight software sees only their effects.  "
+                          "With the mode manager on, its monitors (FDIR) should find and contain them.",
+                  font=('Helvetica', 8), wraplength=280, justify='left').grid(row=0, column=0, sticky='w',
+                                                                              pady=(0, 4))
+        self._fault_forms = {}
+        for i, cls in enumerate(FAULT_TYPES, start=1):
+            box = ttk.LabelFrame(f, text=cls.label, padding=4)
+            box.grid(row=i, column=0, sticky='ew', pady=3)
+            self._fault_forms[cls] = ParamForm(box, cls, row=0)
+            box.columnconfigure(1, weight=1)
+        f.columnconfigure(0, weight=1)
+
+    # ------------------------------------------------------------------
     # Initial state tab
     # ------------------------------------------------------------------
 
@@ -372,7 +499,7 @@ class SimControlPanel(ttk.Frame):
     # Public: build SimConfig from current widget state
     # ------------------------------------------------------------------
 
-    def build_sim_config(self, assembly, sc_props) -> SimConfig:
+    def build_sim_config(self, assembly, sc_props, solar_panel_normals) -> SimConfig:
         oe = OrbitalElements(**{key: self._orbit_vars[key].get() for _, key in ORBIT_FIELDS})
 
         def quat_from(vars_, names):
@@ -389,7 +516,7 @@ class SimControlPanel(ttk.Frame):
         if h0 is not None and len(h0) != len(self.wheels.wheels):
             raise ValueError(f"Wheel momentum lists {len(h0)} values for {len(self.wheels.wheels)} wheels.")
 
-        return SimConfig(
+        cfg = SimConfig(
             spacecraft    = sc_props,
             magnetorquers = assembly,
             wheels        = self.wheels,
@@ -407,7 +534,22 @@ class SimControlPanel(ttk.Frame):
             q_desired     = quat_from(self._des_vars, DESIRED_RPY),
             fsw_target    = self._fsw_labels[self.fsw_target_var.get()],
             disturbances  = tuple(k for k, var in self._disturbance_vars.items() if var.get()),
+            solar_panel_normals = solar_panel_normals,
+            power         = self._power_form.value(),
+            payload       = self.payload,
+            faults        = tuple(x for x in (form.value() for form in self._fault_forms.values()) if x.enabled),
         )
+        if not self.mission_var.get():
+            return cfg
+        first, last = self._phase_number(self.first_phase_var), self._phase_number(self.last_phase_var)
+        if first > last:
+            raise ValueError("Mission tab: the first phase comes after the last.")
+        stations = tuple(st for st in GROUND_STATIONS.values() if self._station_vars[st.name].get())
+        targets = tuple(self._targets[i] for i in self._target_list.curselection())
+        ops = self._ops_form.value()
+        ops_kw = {f.name: getattr(ops, f.name) for f in tunable_fields(MissionOperations)}
+        return mission_config(replace(cfg, modes=self._mode_form.value()), first, last,
+                              stations=stations, targets=targets, **ops_kw)
 
     def build_analysis(self, cls):
         """The analysis with the parameters on its tab (defaults when it has none)."""

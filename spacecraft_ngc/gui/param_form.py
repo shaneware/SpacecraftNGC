@@ -24,14 +24,17 @@ class ParamForm:
 
     `source` is a dataclass or an instance.  Built from an instance, the form
     starts from its values and `value()` returns a copy with the edits applied,
-    so fields without `param` (name, product, mount, …) are kept.
+    so fields without `param` (name, product, mount, …) are kept.  Fields named in
+    `skip` get no input and keep their default (or the instance's value).
     """
 
-    def __init__(self, parent, source, row: int):
+    def __init__(self, parent, source, row: int, skip=()):
         self._cls = source if isinstance(source, type) else type(source)
         self._obj = None if isinstance(source, type) else source
         self._vars = {}
         for f in tunable_fields(self._cls):
+            if f.name in skip:
+                continue
             ttk.Label(parent, text=f.metadata['label']).grid(row=row, column=0, sticky='w', pady=1)
             current = getattr(self._obj, f.name) if self._obj is not None else f.default
             if _is(f, bool):

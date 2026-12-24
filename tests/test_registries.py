@@ -51,7 +51,8 @@ class Registries(unittest.TestCase):
         from spacecraft_ngc.physics.disturbances import DISTURBANCES
         for d in DISTURBANCES:
             self.assertIn(d.topic, TOPICS, d.key)
-        for key in ('mission_requirements', 'geomagnetic_field', 'flight_software_interface'):
+        for key in ('mission_requirements', 'geomagnetic_field', 'flight_software_interface',
+                    'sun_safe', 'guidance', 'modes', 'fdir', 'operations'):
             self.assertIn(key, TOPICS)
             self.assertIn(key, QUIZZES)
 

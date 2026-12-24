@@ -518,6 +518,10 @@ from .cpp_quizzes import CPP_QUIZZES  # noqa: E402
 
 QUIZZES.update(CPP_QUIZZES)
 
+from .operations_quizzes import OPERATIONS_QUIZZES  # noqa: E402
+
+QUIZZES.update(OPERATIONS_QUIZZES)
+
 
 def get_quiz_for_topic(topic_key: str) -> list[dict]:
     """Return list of quiz question dicts for the given topic."""

@@ -25,7 +25,7 @@ from .scroll_frame import ScrollFrame
 
 GENERIC = 'Generic (no datasheet)'
 SENSOR_COLORS = {'imu': '#fab387', 'magnetometer': '#cba6f7', 'star_tracker': '#f5f5ff',
-                 'sun_sensor': '#f9e2af'}
+                 'sun_sensor': '#f9e2af', 'css': '#f2cdcd'}
 WHEEL_COLOR = '#94e2d5'
 
 
@@ -341,6 +341,16 @@ class SpacecraftPanel(ttk.Frame):
                 command=self._draw_bus    # redraw bus to show updated highlights
             )
             cb.grid(row=i // 3, column=i % 3, sticky='w', padx=4, pady=1)
+
+    def set_solar_panel_normals(self, normals):
+        """Check the faces whose outward normals are in `normals` (each must be a face normal)."""
+        normals = [np.asarray(n, float) for n in normals]
+        for n in normals:
+            if not any(np.allclose(n, fn) for fn in FACE_NORMALS.values()):
+                raise ValueError(f"solar array normal {n} is not a bus face; this panel shows face arrays only")
+        for face, var in self._solar_vars.items():
+            var.set(any(np.allclose(FACE_NORMALS[face], n) for n in normals))
+        self._draw_bus()
 
     def get_solar_panel_normals(self) -> list:
         """Return list of outward normal vectors (in body frame) for checked solar faces."""

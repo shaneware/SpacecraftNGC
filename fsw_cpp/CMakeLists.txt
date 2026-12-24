@@ -4,7 +4,7 @@
 #   wsl.exe -e sh fsw_cpp/tools/build.sh [--test]   Windows, inside WSL
 #
 # Targets:
-#   ngc_fsw_lib     the flight software: estimators, control laws, attitude math
+#   ngc_fsw_lib     the flight software: estimators, control laws, guidance, modes, FDIR
 #   ngc_fsw         a process that runs the library behind the message stream (stdin/stdout)
 #   ngc_fsw_tests   GoogleTest unit tests
 #   wire_roundtrip  the cross-language wire-format check (also built by tests/test_fsw_interface.py)
@@ -72,6 +72,11 @@ add_library(ngc_fsw_lib STATIC
     src/mekf.cpp
     src/estimators.cpp
     src/control_laws.cpp
+    src/allocation.cpp
+    src/guidance.cpp
+    src/commands.cpp
+    src/fdir.cpp
+    src/modes.cpp
     src/fsw.cpp)
 target_include_directories(ngc_fsw_lib PUBLIC include)
 target_link_libraries(ngc_fsw_lib PUBLIC eigen)
@@ -94,6 +99,7 @@ add_executable(ngc_fsw_tests
     tests/test_geomagnetic.cpp
     tests/test_mekf.cpp
     tests/test_control_laws.cpp
+    tests/test_modes.cpp
     tests/test_fsw.cpp)
 target_link_libraries(ngc_fsw_tests PRIVATE ngc_fsw_lib GTest::gtest_main)
 target_compile_options(ngc_fsw_tests PRIVATE ${NGC_WARNINGS})

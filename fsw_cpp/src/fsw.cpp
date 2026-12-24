@@ -6,6 +6,9 @@ namespace ngc {
 
 namespace {
 
+// Knowledge into the telemetry fields every mode reports.  Declared here, defined at the end.
+void fill_knowledge(const Knowledge& k, Telemetry& telemetry);
+
 // True if an enum's underlying byte names one of its values.  `last` is the highest value.
 // A template works for every enum type; the compiler generates one copy per type used.
 template <typename E>
@@ -19,9 +22,17 @@ InitStatus Fsw::init(const FswParams& p) {
     // !(dt > 0) rather than dt <= 0: it is also true for NaN, where every comparison is false.
     if (!(p.dt > 0.0)) return InitStatus::BAD_PERIOD;
     if (!in_range(p.estimator, EstimatorKind::MEKF) || !in_range(p.vector_method, VectorMethod::TRIAD) ||
-        !in_range(p.field_model, FieldModelKind::FIXED_DIPOLE) || !in_range(p.control, ControlLawKind::CAL_MANEUVER))
+        !in_range(p.field_model, FieldModelKind::FIXED_DIPOLE) || !in_range(p.control, ControlLawKind::SUN_SAFE))
         return InitStatus::BAD_ENUM;
     if (p.n_wheels > MAX_WHEELS) return InitStatus::TOO_MANY_WHEELS;
+    if (p.n_rods > MAX_RODS) return InitStatus::TOO_MANY_RODS;
+    if (p.modes_enabled) {
+        if (!in_range(p.initial_system_mode, SystemMode::NOMINAL) || !in_range(p.initial_adcs_mode, AdcsMode::INERTIAL))
+            return InitStatus::BAD_ENUM;
+        if (!allowed(p.initial_system_mode, p.initial_adcs_mode)) return InitStatus::BAD_MODE;
+        // Divisors and limits the mode manager relies on.  !(x > 0) also catches NaN.
+        if (!(p.slew_rate > 0.0) || !(p.slew_accel > 0.0) || !(p.cal_period > 0.0)) return InitStatus::BAD_LIMIT;
+    }
     const bool needs_field = p.estimator != EstimatorKind::PERFECT;
     OnboardField field;
     if (needs_field && !field.init(p)) return InitStatus::BAD_IGRF_DEGREE;
@@ -32,6 +43,8 @@ InitStatus Fsw::init(const FswParams& p) {
     rate_from_gyro_.init(p, field_);   // takes the address of the member, which lives as long as *this
     mekf_.init(p, field_);
     controller_.init(p);
+    actuators_.init(p);
+    modes_.init(params_, field_);      // params_, the member copy: `p` may not outlive this call
     return InitStatus::OK;
 }
 
@@ -46,8 +59,25 @@ Knowledge Fsw::estimate(const SensorFrame& frame) {
 
 void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorCommand& actuators,
                Telemetry& telemetry) {
-    const Knowledge k = estimate(frame);
+    // Outputs start from their defaults, so no field keeps a value from the last step.
+    actuators = ActuatorCommand{};
+    telemetry = Telemetry{};
+    Knowledge k;
+    if (params_.modes_enabled) {
+        SensorFrame masked = frame;   // a copy: the struct holds only fixed-size members
+        modes_.mask(masked);          // isolated units never reach the estimator
+        k = estimate(masked);
+        fill_knowledge(k, telemetry);
+        modes_.step(frame, masked, k, command, actuators, telemetry);
+        return;
+    }
+    k = estimate(frame);
+    step_direct(frame, command, k, actuators);
+    fill_knowledge(k, telemetry);
+}
 
+void Fsw::step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
+                      ActuatorCommand& actuators) {
     // Stored wheel momentum in body axes: h = Σ axis_i · h_i, from the tachometers.
     // Never index past what both the table and the frame say is fitted.
     const std::size_t n = std::min<std::size_t>({frame.n_wheels, params_.n_wheels, MAX_WHEELS});
@@ -60,7 +90,7 @@ void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorC
     // Aggregate initialization: members in declaration order (q, omega, B, ...).  Adding a
     // member to ControlInputs in the middle would shift these silently, so the struct has
     // few members and each line names what it fills.
-    const ControlInputs inputs{
+    ControlInputs inputs{
         k.q,                       // q
         k.omega,                   // omega
         k.B,                       // B
@@ -68,10 +98,25 @@ void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorC
         params_.dt,                // dt
         quat(command.q_target),    // q_target
     };
+    // The sun sensors' direction, for the sun-safe law: coarse sensors first (whole sky),
+    // else the fine sensor.
+    inputs.has_sun = frame.css_valid || frame.sun_valid;
+    if (frame.css_valid) inputs.sun = vec3(frame.css_s);
+    else if (frame.sun_valid) inputs.sun = vec3(frame.sun_s);
     const ControlOutput u = controller_.step(inputs);
     store(u.dipole, actuators.dipole);
     store(u.wheel_torque, actuators.wheel_torque);
+    WheelHealth all{};
+    all.fill(true);
+    rod_dipoles(actuators_, u.dipole, actuators.rod_dipole);
+    wheel_motor_torques(actuators_, all, u.wheel_torque, actuators.wheel_motor_torque);
+}
 
+// A second `namespace {` block in the same file reopens the same unnamed namespace, so
+// this defines the function declared at the top.
+namespace {
+
+void fill_knowledge(const Knowledge& k, Telemetry& telemetry) {
     store(k.q, telemetry.q_est);
     store(k.omega, telemetry.omega_est);
     store(k.B, telemetry.B_est);
@@ -88,5 +133,7 @@ void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorC
     telemetry.nis = k.nis;
     telemetry.nis_dof = k.nis_dof;
 }
+
+}  // namespace
 
 }  // namespace ngc

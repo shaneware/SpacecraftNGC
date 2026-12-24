@@ -15,10 +15,12 @@ Everything a ground system computes in advance is done here, in Python:
 import numpy as np
 
 from ..control.laws import (BdotDetumble, CalibrationManeuver, FreeTumble, GyroRateDamping, PDPointing,
-                            PDWheels)
-from ..estimation import MekfEstimator, PerfectKnowledge, RateFromGyro
+                            PDWheels, SunSafeSpin)
+from ..estimation import MekfEstimator, PerfectKnowledge, RateFromGyro, primary_sensors
 from ..physics.geomagnetic import decimal_year, igrf_coefficients
-from .messages import (IGRF_NMAX, ControlLawKind, EstimatorKind, FieldModelKind, FswParams, VectorMethod)
+from .messages import (IGRF_NMAX, MAX_RODS, MAX_WHEELS, AdcsMode, ControlLawKind, EstimatorKind, FieldModelKind,
+                       FswParams, SystemMode, VectorMethod)
+from .modes import ALLOWED
 
 # Onboard field-model keys (physics.geomagnetic.FIELD_MODELS) -> IGRF degree; None = fixed dipole.
 _FIELD_DEGREE = {'igrf13': 13, 'igrf8': 8, 'igrf1': 1, 'fixed_dipole': None}
@@ -73,6 +75,9 @@ def _control(p: FswParams, law):
     elif isinstance(law, CalibrationManeuver):
         p.control, p.ctrl_kd = ControlLawKind.CAL_MANEUVER, law.kd
         p.ctrl_rate, p.ctrl_period = np.radians(law.rate_deg_s), law.period_s
+    elif isinstance(law, SunSafeSpin):
+        p.control, p.ctrl_gain, p.ctrl_kp = ControlLawKind.SUN_SAFE, law.gain, law.kp
+        p.ctrl_spin, p.ctrl_m_max = np.radians(law.spin_deg_s), law.m_max
     else:
         raise ValueError(f'The C++ flight software has no {type(law).__name__} control law yet.')
 
@@ -82,8 +87,67 @@ def fsw_params(cfg) -> FswParams:
     p = FswParams(dt=cfg.steps()[0], epoch_jd=cfg.epoch_jd, inertia=np.asarray(cfg.spacecraft.I, float).ravel())
     axes = cfg.wheels.axes                                   # 3 × n, one column per wheel
     n = axes.shape[1]
+    if n > MAX_WHEELS:
+        raise ValueError(f'{n} reaction wheels fitted; the flight-software interface carries at most {MAX_WHEELS}')
     p.n_wheels = n
     p.wheel_axes[:3 * n] = axes.T.ravel()
+    p.wheel_tau_max[:n] = [w.tau_max for w in cfg.wheels.wheels]
+    p.wheel_h_max[:n] = [w.h_max for w in cfg.wheels.wheels]
+    rods = cfg.magnetorquers.rods
+    if len(rods) > MAX_RODS:
+        raise ValueError(f'{len(rods)} magnetorquer rods fitted; the flight-software interface carries at most {MAX_RODS}')
+    p.n_rods = len(rods)
+    p.rod_axes[:3 * len(rods)] = cfg.magnetorquers.axes.ravel()
+    p.rod_m_max[:len(rods)] = [rod.m_max for rod in rods]
     _estimator(p, cfg.estimator, cfg)
     _control(p, cfg.control)
+    _layout(p, cfg)
+    if cfg.modes is not None:
+        _modes(p, cfg.modes)
     return p
+
+
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def _layout(p: FswParams, cfg):
+    """Where the array, the payload and the star tracker point: guidance and keep-out checks need them."""
+    from ..layouts import Payload                    # here: layouts imports the sensors
+    if len(cfg.solar_panel_normals):
+        p.array_axis = _unit(cfg.solar_panel_normals[0])
+    elif cfg.modes is not None or isinstance(cfg.control, SunSafeSpin):
+        raise ValueError('sun-safe and sun-point need a solar array to turn to the Sun (Spacecraft tab)')
+    else:
+        p.array_axis = np.array([0.0, 0.0, 1.0])     # unused: only the modes and sun-safe point the array
+    payload = cfg.payload if cfg.payload is not None else Payload()     # no payload: −Z is the Earth-facing axis
+    p.payload_axis, p.payload_track_axis = _unit(payload.boresight), _unit(payload.track_axis)
+    p.payload_sun_excl = np.radians(payload.sun_exclusion_deg)
+    star = primary_sensors(cfg).get('star_tracker')
+    p.has_star_tracker = star is not None
+    if star is not None:
+        p.star_axis = _unit(star.mount.axis)
+        p.star_sun_excl, p.star_earth_excl = np.radians(star.sun_exclusion_deg), np.radians(star.earth_exclusion_deg)
+
+
+def _modes(p: FswParams, m):
+    """ModeConfig (fsw/modes.py) in flight units: angles in radians."""
+    rad = np.radians
+    p.modes_enabled = True
+    p.initial_system_mode, p.initial_adcs_mode = SystemMode[m.initial_system_mode], AdcsMode[m.initial_adcs_mode]
+    if p.initial_adcs_mode not in ALLOWED[p.initial_system_mode]:
+        raise ValueError(f'{m.initial_adcs_mode} is not allowed in system mode {m.initial_system_mode}')
+    p.detumble_exit_rate, p.detumble_exit_time = rad(m.detumble_exit_deg_s), m.detumble_exit_time_s
+    p.detumble_entry_rate = rad(m.detumble_entry_deg_s)
+    p.soc_safe, p.soc_charge, p.soc_resume, p.soc_imaging = m.soc_safe, m.soc_charge, m.soc_resume, m.soc_imaging
+    p.bdot_gain, p.bdot_m_max = m.bdot_gain, m.bdot_m_max
+    p.ss_gain, p.ss_kp, p.ss_spin, p.ss_m_max = m.ss_gain, m.ss_kp, rad(m.ss_spin_deg_s), m.ss_m_max
+    p.pt_kp, p.pt_kd, p.pt_dump, p.pt_m_max, p.pt_rate = m.pt_kp, m.pt_kd, m.pt_dump, m.pt_m_max, rad(m.pt_rate_deg_s)
+    p.cal_kd, p.cal_rate, p.cal_period = m.cal_kd, rad(m.cal_rate_deg_s), m.cal_period_s
+    p.slew_rate, p.slew_accel = rad(m.slew_rate_deg_s), rad(m.slew_accel_deg_s2)
+    p.max_off_nadir, p.imaging_lead = rad(m.max_off_nadir_deg), m.imaging_lead_s
+    p.fdir_enabled, p.fdir_imu_time, p.fdir_mag_samples = m.fdir_enabled, m.fdir_imu_time_s, m.fdir_mag_samples
+    p.fdir_star_time, p.fdir_wheel_time, p.fdir_wheel_tol = m.fdir_star_time_s, m.fdir_wheel_time_s, m.fdir_wheel_tol_Nm
+    p.fdir_rate_limit, p.fdir_pointing_limit = rad(m.fdir_rate_limit_deg_s), rad(m.fdir_pointing_limit_deg)
+    p.fdir_pointing_time = m.fdir_pointing_time_s

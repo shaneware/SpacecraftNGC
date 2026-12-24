@@ -71,6 +71,42 @@ class _SunRun(SensorRun):
 
 
 @dataclass(frozen=True)
+class CoarseSunSensors(Sensor):
+    """
+    Photodiodes on every face.  Each gives a current proportional to the cosine of the
+    Sun angle on its face; opposite pairs give one component of the Sun vector each, so
+    together they see the Sun from any attitude.  A few degrees accurate: enough for
+    sun-safe, not for fine pointing.  Blind in eclipse.  Earth albedo is not modeled.
+    """
+    kind = 'css'
+    frame_slot = 'css'
+    label = 'Coarse sun sensors'
+    topic = 'sun_safe'
+    channels = ('s',)
+    noise_fields = ('accuracy_deg',)
+
+    accuracy_deg: float = param(3.0, 'Accuracy 1σ (°)')
+
+    @classmethod
+    def from_datasheet(cls, product: str, mount: Mount, name='Coarse sun sensors', rate_hz=None):
+        ds = datasheet(product)
+        return cls(name=name, product=product, mount=mount, accuracy_deg=ds.value('accuracy_deg'),
+                   rate_hz=rate_hz or ds.value('update_rate_hz'))
+
+    def start(self, rng, full_errors):
+        return _CssRun(self, rng, full_errors)
+
+
+class _CssRun(SensorRun):
+    def measure(self, truth: Truth, dt: float) -> Reading:
+        if truth.eclipse:
+            return Reading(truth.t, {}, valid=False, reason='eclipse')
+        s_body = quat_rotate_inv(truth.q, truth.sun_eci)
+        return Reading(truth.t, {'s': noisy_sun_vector(self.R_mis @ s_body, sigma_deg=self.sensor.accuracy_deg,
+                                                       rng=self.rng)})
+
+
+@dataclass(frozen=True)
 class StarTracker(Sensor):
     kind = 'star_tracker'
     frame_slot = 'star'

@@ -17,7 +17,15 @@ Every flight-software step (the fidelity's control_dt):
      limits).  Commanded and delivered values are both logged.
   6. The delivered commands are held while scipy integrates to the next step.
 
-Results are logged every output step (a multiple of the control step).
+Around the loop:
+  • the ground segment (ops/) sends one GroundCommand per step, and sees telemetry
+    only while a ground station is in view;
+  • the battery (physics/power.py) integrates array power minus loads; its state of
+    charge goes to the flight software in the SensorFrame;
+  • injected faults (faults.py) alter sensor readings, wheel torques or add a torque.
+
+Results are logged every output step (a multiple of the control step).  A ground
+segment may end the run early (mission phases complete); the logs then stop there.
 """
 
 import numpy as np
@@ -35,8 +43,12 @@ from .physics.geomagnetic      import field_model
 from .physics.magnetorquer    import MagnetorquerAssembly
 from .physics.reaction_wheel  import WheelAssembly
 from .control.laws      import ControlLaw, BdotDetumble
-from .fsw.messages      import MAX_WHEELS, GroundCommand, SensorFrame, Telemetry
+from .fsw.messages      import MAX_WHEELS, UNITS, AdcsMode, FswEvent, SensorFrame, Telemetry
+from .fsw.modes         import ModeConfig, POINTING_MODES
 from .fsw.runtime       import start_fsw, unpack_covariance
+from .layouts           import Payload
+from .ops.segment       import DirectGround, Downlink
+from .physics.power     import PowerSystem
 from .sensors           import Truth, default_sensors
 from .utils.frames      import sun_vector_eci, solar_power_fraction, in_eclipse
 from .utils.quaternions import cross3, quat_normalize, quat_rotate_inv, quat_to_dcm, attitude_error_angle_deg
@@ -75,6 +87,13 @@ class SimConfig:
     estimator: Estimator  = field(default_factory=RateFromGyro)
     q_desired: np.ndarray = field(default_factory=lambda: np.array([0., 0., 0., 1.]))
     fsw_target: str = 'python'     # a key of fsw.FSW_TARGETS: where the flight software runs
+    modes:     ModeConfig = None   # mode manager, guidance and FDIR; None = direct: `control` only
+    ground:    object = None       # ground segment (ops/segment.py); None = DirectGround: hold q_desired
+
+    # Power, payload, injected faults
+    power:     PowerSystem = field(default_factory=PowerSystem)
+    payload:   Payload = None
+    faults:    tuple = ()          # faults.Fault instances; only enabled ones apply
 
     # Environment: disturbance torques acting on the bus (physics/disturbances.py)
     disturbances: tuple = DISTURBANCE_KEYS
@@ -143,6 +162,26 @@ class SimResult:
     sensor_kinds: dict = field(default_factory=dict)          # sensor name -> kind ('imu', ...)
     sensor_errors: dict = field(default_factory=dict)         # sensor name -> this run's fixed errors (truth)
 
+    # Power, modes, operations
+    soc_hist:        np.ndarray = field(default_factory=lambda: np.zeros(0))   # battery state of charge
+    power_in_hist:   np.ndarray = field(default_factory=lambda: np.zeros(0))   # array power (W)
+    load_hist:       np.ndarray = field(default_factory=lambda: np.zeros(0))   # loads (W)
+    contact_hist:    list = field(default_factory=list)          # station in view, '' when none
+    system_mode_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    adcs_mode_hist:  np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    q_ref_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))
+    pointing_error_est_deg: np.ndarray = field(default_factory=lambda: np.zeros(0))  # what the FSW believes
+    star_sun_margin_deg:   np.ndarray = field(default_factory=lambda: np.zeros(0))
+    star_earth_margin_deg: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    payload_on_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    unit_failed_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, UNITS), dtype=bool))
+    phase_hist:      np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    events:   list = field(default_factory=list)   # (t, FswEvent, arg, detail), every step
+    ops_log:  list = field(default_factory=list)   # (t, text) from the ground segment
+    phases:   list = field(default_factory=list)   # (phase, start, end, completed)
+    modes_enabled: bool = False
+    modes: ModeConfig = None       # the mode manager's parameters (thresholds for plots); None = direct
+
     settling_time_s: float = None   # first settled time per the control law
     control_dt: float = None
     epoch_jd: float = 2451545.0
@@ -161,7 +200,7 @@ class SimResult:
         return {
             'settling_time_s': self.settling_time_s,
             'rms_omega_final_rad_s': omega_rms,
-            'max_angle_error_deg': float(np.max(np.abs(self.angle_error_hist))),
+            'max_angle_error_deg': float(np.nanmax(np.abs(self.angle_error_hist))) if n else np.nan,
             'mean_power_fraction': float(np.mean(self.power_hist)),
             'eclipse_fraction': float(np.mean(self.eclipse_hist)),
             'final_knowledge_error_deg': float(self.knowledge_error_deg[-1]) if n else np.nan,
@@ -214,7 +253,12 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
     lengths = (sc.length_x, sc.length_y, sc.length_z)
     n_wheels = len(wheels.wheels)
     A = wheels.axes if n_wheels else None
-    command = GroundCommand(q_target=np.asarray(cfg.q_desired, float))
+    segment = cfg.ground if cfg.ground is not None else DirectGround()
+    ground, stations = segment.start(cfg), segment.stations
+    battery = cfg.power.start()
+    faults = [f.start(cfg) for f in cfg.faults if f.enabled]
+    rod_m_max = np.array([rod.m_max for rod in asm.rods])
+    tlm_prev = None
 
     control_dt, per_out = cfg.steps()
     t_ctrl = np.arange(0.0, cfg.duration_s, control_dt)
@@ -243,6 +287,8 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
         r_, q_ = s_[0:3], quat_normalize(s_[6:10])
         B_body = quat_rotate_inv(q_, B_step(t_, r_))
         tau = cross3(m, B_body)
+        for fault in faults:
+            tau = tau + fault.torque(t_)
         if active:
             R = quat_to_dcm(q_)
             for _, torque in active:
@@ -256,6 +302,7 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
         return full_state_eom(t, y, I, I_inv, torque_func, wheel_axes=A,
                               wheel_rate=lambda h: wheels.momentum_rate(u, h), nongrav_accel=nongrav_accel)
 
+    n_logged = n_out
     for k, t_now in enumerate(t_ctrl):
         r, v = state[0:3], state[3:6]
         q, omega, h = quat_normalize(state[6:10]), state[10:13], state[13:]
@@ -275,31 +322,58 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
         for s, run in zip(sensors, runs):
             reading = run.sample(truth)
             if reading is not None:
+                for fault in faults:
+                    reading = fault.reading(s.kind, reading)
                 log.reading(s.name, reading)
                 if primary[s.kind] is run:
                     latest[s.kind] = reading
                     fresh.add(s.kind)
         frame = _sensor_frame(truth, primary, latest, fresh, h)
+        frame.eps_soc = battery.soc
+
+        # Ground: a station in view gives a downlink of last step's telemetry, and an uplink slot
+        station = next((st.name for st in stations if st.in_view(r, t_now, cfg.epoch_jd)), None)
+        downlink = (Downlink(t_now, station, tlm_prev, battery.soc, r.copy(), v.copy())
+                    if station is not None and tlm_prev is not None else None)
+        command = ground.step(t_now, downlink)
 
         # 4. Flight software   5. Actuators
         cmd, tlm = fsw.step(frame, command)
-        per_rod = asm.rod_dipoles(cmd.dipole)
+        ground.observe(t_now, tlm)
+        tlm_prev = tlm
+        log.events(t_now, tlm)
+        per_rod = asm.deliver(cmd.rod_dipole)
         m_held = np.sum(per_rod, axis=0) if per_rod else np.zeros(3)
         rod_dipoles = tuple((rod.position_body, m) for rod, m in zip(asm.rods, per_rod))
-        u_held = wheels.motor_torques(cmd.wheel_torque, h) if A is not None else u_held
+        u_held = wheels.deliver(cmd.wheel_motor_torque[:n_wheels], h) if A is not None else u_held
+        for fault in faults:
+            u_held = fault.wheels(t_now, u_held, h)
+
+        # Power over the coming step
+        fracs = solar_power_fraction(q, t_now, cfg.solar_panel_normals, cfg.epoch_jd) if sunlit else ()
+        rod_fraction = sum(float(np.linalg.norm(d)) / m for d, m in zip(per_rod, rod_m_max))
+        wheels_on = int(np.count_nonzero((cmd.wheel_motor_torque[:n_wheels] != 0.0) | (np.abs(h) > 1e-6)))
+        load = battery.loads_W(wheels_on, rod_fraction, bool(cmd.payload_on), station is not None)
+        soc = battery.soc
+        p_in = battery.step(max(fracs) if fracs else 0.0, load, control_dt)
 
         if k % per_out == 0:
             i = k // per_out
-            log.state(i, state, q, B_true, eclipse, cfg, t_now)
+            log.state(i, state, q, B_true, eclipse, cfg, t_now, tlm, s_eci)
             log.actuators(i, cmd, m_held, np.cross(m_held, B_true),
                           -A @ wheels.momentum_rate(u_held, h) if A is not None else np.zeros(3))
             log.knowledge(i, tlm, q, runs)
+            log.operations(i, soc, p_in, load, station, tlm, ground.phase)
             if active:
                 R = quat_to_dcm(q)
                 log.disturbances(i, {key: torque(geom, r, v, R, B_true, s_eci, sunlit)
                                      for key, torque in active})
             if progress_callback and i % 10 == 0:
                 progress_callback(i / n_out)
+
+        if ground.done:                                    # mission phases complete
+            n_logged = k // per_out + 1
+            break
 
         # 6. Dynamics to the next control step, commands held
         if k < len(t_ctrl) - 1:
@@ -314,7 +388,7 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
     if progress_callback:
         progress_callback(1.0)
 
-    return log.result(t_out, cfg, control_dt)
+    return log.result(t_out, cfg, control_dt, n_logged, ground)
 
 
 def _sensor_frame(truth: Truth, primary: dict, latest: dict, fresh: set, h: np.ndarray) -> SensorFrame:
@@ -334,6 +408,19 @@ def _sensor_frame(truth: Truth, primary: dict, latest: dict, fresh: set, h: np.n
     return frame
 
 
+def _mode_pointing_error_deg(tlm, q, cfg, s_eci) -> float:
+    """True pointing error in the mode flown: from the guidance reference, the array from the Sun in
+    sun-safe, NaN where the mode points nowhere (detumble, calibration)."""
+    mode = AdcsMode(tlm.adcs_mode)
+    if mode in POINTING_MODES:
+        return attitude_error_angle_deg(q, tlm.q_ref)
+    if mode == AdcsMode.SUN_SAFE:
+        a = np.asarray(cfg.solar_panel_normals[0], float)
+        s = quat_rotate_inv(q, s_eci)
+        return float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, s)), a @ s)))
+    return np.nan
+
+
 class _Log:
     """Preallocated output arrays, filled one output step at a time."""
 
@@ -344,6 +431,12 @@ class _Log:
         self.m_req, self.m, self.tau, self.wt_req, self.wt = z(3), z(3), z(3), z(3), z(3)
         self.h = z(n_wheels)
         self.angle, self.power, self.eclipse = z(), z(), np.zeros(n, dtype=bool)
+        self.soc, self.p_in, self.load, self.contact = z(), z(), z(), [''] * n
+        self.sys_mode, self.adcs_mode = np.zeros(n, dtype=int), np.zeros(n, dtype=int)
+        self.q_ref, self.err_est, self.star_sun, self.star_earth = z(4), z(), z(), z()
+        self.payload, self.failed = np.zeros(n, dtype=bool), np.zeros((n, UNITS), dtype=bool)
+        self.phase = np.zeros(n, dtype=int)
+        self.event_list = []
         self.q_est, self.omega_est, self.k_err = z(4), z(3), z()
         self.bias_est, self.cov, self.nis = z(3), np.full((n, 6, 6), np.nan), z()
         self.nis_dof = np.zeros(n, dtype=int)
@@ -362,14 +455,29 @@ class _Log:
         if not reading.valid:
             self.reasons[name][reading.reason] = self.reasons[name].get(reading.reason, 0) + 1
 
-    def state(self, i, state, q, B, eclipse, cfg, t):
+    def state(self, i, state, q, B, eclipse, cfg, t, tlm, s_eci):
         self.r[i], self.v[i], self.q[i], self.omega[i], self.B[i] = state[0:3], state[3:6], q, state[10:13], B
         self.h[i] = state[13:]
-        self.angle[i] = attitude_error_angle_deg(q, cfg.q_desired)
+        if cfg.modes is None:
+            self.angle[i] = attitude_error_angle_deg(q, cfg.q_desired)
+        else:
+            self.angle[i] = _mode_pointing_error_deg(tlm, q, cfg, s_eci)
         self.eclipse[i] = eclipse
         if not eclipse:
             fracs = solar_power_fraction(q, t, cfg.solar_panel_normals, cfg.epoch_jd)
             self.power[i] = max(fracs) if fracs else 0.0
+
+    def operations(self, i, soc, p_in, load, station, tlm, phase):
+        self.soc[i], self.p_in[i], self.load[i], self.contact[i] = soc, p_in, load, station or ''
+        self.sys_mode[i], self.adcs_mode[i], self.q_ref[i] = tlm.system_mode, tlm.adcs_mode, tlm.q_ref
+        self.err_est[i] = np.degrees(tlm.pointing_error)
+        self.star_sun[i], self.star_earth[i] = np.degrees(tlm.star_sun_margin), np.degrees(tlm.star_earth_margin)
+        self.payload[i], self.failed[i], self.phase[i] = tlm.payload_on, tlm.unit_failed, phase
+
+    def events(self, t, tlm):
+        for kind, arg, detail in zip(tlm.event_kind, tlm.event_arg, tlm.event_detail):
+            if kind != FswEvent.NONE:
+                self.event_list.append((t, FswEvent(kind), int(arg), int(detail)))
 
     def actuators(self, i, cmd, m, tau, wheel_tau):
         self.m_req[i], self.m[i], self.tau[i] = cmd.dipole, m, tau
@@ -399,8 +507,22 @@ class _Log:
             for key, val in run.truth_channels().items():
                 self.sensor_hist[f'{s.name}.{key}'][i] = val
 
-    def result(self, t, cfg, control_dt) -> SimResult:
+    def result(self, t, cfg, control_dt, n, ground) -> SimResult:
+        if n < self.n:                                     # stopped early: keep the logged rows
+            for name, val in list(vars(self).items()):
+                if isinstance(val, np.ndarray) and val.shape[:1] == (self.n,):
+                    setattr(self, name, val[:n])
+            self.q_src, self.w_src, self.contact = self.q_src[:n], self.w_src[:n], self.contact[:n]
+            self.dist = {key: val[:n] for key, val in self.dist.items()}
+            self.sensor_hist = {key: val[:n] for key, val in self.sensor_hist.items()}
+            t = t[:n]
         return SimResult(
+            soc_hist=self.soc, power_in_hist=self.p_in, load_hist=self.load, contact_hist=self.contact,
+            system_mode_hist=self.sys_mode, adcs_mode_hist=self.adcs_mode, q_ref_hist=self.q_ref,
+            pointing_error_est_deg=self.err_est, star_sun_margin_deg=self.star_sun,
+            star_earth_margin_deg=self.star_earth, payload_on_hist=self.payload, unit_failed_hist=self.failed,
+            phase_hist=self.phase, events=self.event_list, ops_log=list(ground.log),
+            phases=list(getattr(ground, 'phases', [])), modes_enabled=cfg.modes is not None, modes=cfg.modes,
             t=t, r_eci=self.r, v_eci=self.v, q_hist=self.q, omega_hist=self.omega, B_body_hist=self.B,
             m_req_hist=self.m_req, m_cmd_hist=self.m, tau_hist=self.tau,
             wheel_tau_req_hist=self.wt_req, wheel_tau_hist=self.wt, h_wheels_hist=self.h,
@@ -412,6 +534,6 @@ class _Log:
             sensor_errors={s.name: run.constant_errors() for s, run in zip(self.sensors, self.runs)},
             disturbance_hist=self.dist,
             sensor_hist=self.sensor_hist, unavailable_reasons=self.reasons,
-            settling_time_s=cfg.control.settling_time(t, self.omega, self.angle),
+            settling_time_s=None if cfg.modes is not None else cfg.control.settling_time(t, self.omega, self.angle),
             control_dt=control_dt, epoch_jd=cfg.epoch_jd,
         )

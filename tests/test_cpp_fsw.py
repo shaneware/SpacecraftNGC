@@ -109,6 +109,29 @@ class CppFlightSoftware(unittest.TestCase):
         self.assertFalse(c.passed)
         self.assertGreater(c.worst['dipole'], 1e-7)
 
+    def test_mode_manager_matches_python(self):
+        """Guidance, commands and FDIR responses: same modes, events and outputs."""
+        for name in ('Modes: slews, a ground target, an inertial hold',
+                     'Modes: stuck magnetometer, then a seized wheel (safe mode, spin-down)'):
+            with self.subTest(name):
+                c = bb.back_to_back(_case(name))
+                self.assertTrue(c.passed, c.summary())
+
+    def test_gate_catches_a_different_mode_decision(self):
+        """The C++ waits one second longer before declaring a wheel failed: events differ."""
+        cfg = _case('Modes: stuck magnetometer, then a seized wheel (safe mode, spin-down)')
+        _, rec = bb.record_python(cfg)
+        real = uplink.fsw_params
+
+        def slower(cfg_):
+            p = real(cfg_)
+            p.fdir_wheel_time += 1.0
+            return p
+        with mock.patch.object(uplink, 'fsw_params', slower):
+            c = bb.compare(rec.outputs, bb.replay(cfg, rec.inputs))
+        self.assertFalse(c.passed)
+        self.assertGreater(c.mismatches['event_kind'], 0)
+
     def test_closed_loop_run_follows_the_python_run(self):
         cfg = replace(_case('B-dot, rate from gyro'), duration_s=300.0)
         a = run_simulation(replace(cfg, fsw_target='python'), rng=np.random.default_rng(4))

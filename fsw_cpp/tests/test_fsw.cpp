@@ -74,6 +74,64 @@ FswParams mekf_params() {
     return p;
 }
 
+// The same, with the mode manager on: NOMINAL nadir pointing on the RefSat-6 layout.
+FswParams mode_params() {
+    FswParams p = mekf_params();
+    p.n_rods = 3;
+    p.rod_axes = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    p.rod_m_max = {0.2, 0.2, 0.2};
+    p.wheel_tau_max = {0.007, 0.007, 0.007};
+    p.wheel_h_max = {0.05, 0.05, 0.05};
+    p.modes_enabled = true;
+    p.initial_system_mode = SystemMode::NOMINAL;
+    p.initial_adcs_mode = AdcsMode::NADIR;
+    p.array_axis = {0, 1, 0};
+    p.payload_axis = {0, 0, -1};
+    p.payload_track_axis = {1, 0, 0};
+    p.has_star_tracker = true;
+    p.star_axis = {0.0, -std::sin(40 * kDeg), std::cos(40 * kDeg)};
+    p.star_sun_excl = 45 * kDeg;
+    p.star_earth_excl = 25 * kDeg;
+    p.payload_sun_excl = 30 * kDeg;
+    p.detumble_exit_rate = 0.5 * kDeg;
+    p.detumble_exit_time = 60.0;
+    p.detumble_entry_rate = 6 * kDeg;
+    p.soc_safe = 0.25;
+    p.soc_charge = 0.4;
+    p.soc_resume = 0.6;
+    p.soc_imaging = 0.5;
+    p.bdot_gain = 5e4;
+    p.bdot_m_max = 0.2;
+    p.ss_gain = 1e5;
+    p.ss_kp = 1e-5;
+    p.ss_spin = 3 * kDeg;
+    p.ss_m_max = 0.2;
+    p.pt_kp = 2e-3;
+    p.pt_kd = 1.2e-2;
+    p.pt_dump = 5e-4;
+    p.pt_m_max = 0.2;
+    p.pt_rate = 0.5 * kDeg;
+    p.cal_kd = 1.2e-2;
+    p.cal_rate = 0.5 * kDeg;
+    p.cal_period = 120.0;
+    p.slew_rate = 0.5 * kDeg;
+    p.slew_accel = 0.05 * kDeg;
+    p.max_off_nadir = 30 * kDeg;
+    p.imaging_lead = 120.0;
+    p.fdir_enabled = true;
+    p.fdir_imu_time = 5.0;
+    p.fdir_mag_samples = 10;
+    p.fdir_star_time = 120.0;
+    p.fdir_wheel_time = 10.0;
+    // frame() is open loop: its wheels and attitude do not answer the commands, so the wheel
+    // and pointing monitors would trip on it.  Their limits are opened here.
+    p.fdir_wheel_tol = 1.0;
+    p.fdir_rate_limit = 2 * kDeg;
+    p.fdir_pointing_limit = kPi;
+    p.fdir_pointing_time = 30.0;
+    return p;
+}
+
 // A frame at step k: a slow spin, every sensor valid, the star tracker every 5th step.
 SensorFrame frame(int k) {
     SensorFrame f;
@@ -117,7 +175,67 @@ TEST(Fsw, RefusesBadTables) {
     p.igrf_nmax = 0;
     EXPECT_EQ(fsw.init(p), InitStatus::BAD_IGRF_DEGREE);
 
+    p = mekf_params();
+    p.n_rods = MAX_RODS + 1;
+    EXPECT_EQ(fsw.init(p), InitStatus::TOO_MANY_RODS);
+
+    p = mode_params();
+    p.initial_adcs_mode = AdcsMode::DETUMBLE;   // NOMINAL does not allow it
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_MODE);
+    p = mode_params();
+    p.slew_accel = 0.0;
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
+
     EXPECT_EQ(fsw.init(mekf_params()), InitStatus::OK);
+    EXPECT_EQ(fsw.init(mode_params()), InitStatus::OK);
+}
+
+// frame() with a charged battery: the low-power monitor reads eps_soc.
+SensorFrame mode_frame(int k) {
+    SensorFrame f = frame(k);
+    f.eps_soc = 0.8;
+    return f;
+}
+
+TEST(Modes, ImuSilenceIsolatesTheImuAndGoesSafe) {
+    Fsw fsw;
+    ASSERT_EQ(fsw.init(mode_params()), InitStatus::OK);
+    Telemetry t;
+    ActuatorCommand u;
+    bool tripped = false;
+    for (int k = 0; k < 120; ++k) {
+        SensorFrame f = mode_frame(k);
+        if (k >= 100) f.imu_valid = f.imu_fresh = false;
+        fsw.step(f, GroundCommand{}, u, t);
+        for (std::size_t i = 0; i < EVENTS; ++i)
+            tripped = tripped || (t.event_kind[i] == FswEvent::FAULT &&
+                                  t.event_arg[i] == static_cast<std::uint8_t>(Monitor::IMU_NO_DATA));
+        // Braces: ASSERT_EQ expands to an if/else, and an unbraced if around it is ambiguous.
+        if (k == 99) {
+            ASSERT_EQ(t.system_mode, SystemMode::NOMINAL);
+        }
+    }
+    EXPECT_TRUE(tripped);
+    EXPECT_EQ(t.system_mode, SystemMode::SAFE);
+    EXPECT_TRUE(t.unit_failed[static_cast<std::size_t>(Unit::IMU)]);
+    for (std::size_t i = 0; i < 3; ++i) EXPECT_LE(std::abs(u.wheel_motor_torque[i]), 1e-4);   // spin-down only
+}
+
+TEST(Modes, CommandsAreAcknowledged) {
+    Fsw fsw;
+    ASSERT_EQ(fsw.init(mode_params()), InitStatus::OK);
+    GroundCommand c;
+    c.has_command = true;
+    c.cmd_seq = 7;
+    c.opcode = Opcode::SET_ADCS_MODE;
+    c.adcs_mode = AdcsMode::SUN_POINT;
+    ActuatorCommand u;
+    Telemetry t;
+    fsw.step(mode_frame(0), GroundCommand{}, u, t);
+    fsw.step(mode_frame(1), c, u, t);
+    EXPECT_EQ(t.cmd_last_seq, 7);
+    EXPECT_EQ(t.cmd_last_status, CommandStatus::EXECUTED);
+    EXPECT_EQ(t.adcs_mode, AdcsMode::SUN_POINT);
 }
 
 TEST(Fsw, SameInputsGiveTheSameOutputBytes) {
@@ -169,7 +287,7 @@ TEST(Fsw, AllocatesNothingAfterInit) {
     for (const EstimatorKind est : {EstimatorKind::PERFECT, EstimatorKind::RATE_FROM_GYRO, EstimatorKind::MEKF}) {
         for (const ControlLawKind law : {ControlLawKind::FREE_TUMBLE, ControlLawKind::BDOT, ControlLawKind::RATE_DAMPING,
                                          ControlLawKind::PD_MAGNETIC, ControlLawKind::PD_WHEELS,
-                                         ControlLawKind::CAL_MANEUVER}) {
+                                         ControlLawKind::CAL_MANEUVER, ControlLawKind::SUN_SAFE}) {
             FswParams p = mekf_params();
             p.estimator = est;
             p.control = law;
@@ -186,6 +304,33 @@ TEST(Fsw, AllocatesNothingAfterInit) {
                                                << static_cast<int>(law);
         }
     }
+}
+
+TEST(Modes, AllocateNothingAfterInit) {
+    // The mode manager too: commands, slews, guidance and the monitors all run on fixed-size
+    // storage.  The script switches modes and sends a command of each kind.
+    Fsw fsw;
+    ASSERT_EQ(fsw.init(mode_params()), InitStatus::OK);
+    ActuatorCommand u;
+    Telemetry t;
+    g_allocations = 0;
+    g_counting = true;
+    for (int k = 0; k < 400; ++k) {
+        GroundCommand c;
+        c.has_command = k % 50 == 10;
+        c.cmd_seq = static_cast<std::uint8_t>(k);
+        const std::array<Opcode, 6> ops{Opcode::SET_ADCS_MODE, Opcode::IMAGE_TARGET, Opcode::SET_INERTIAL_TARGET,
+                                        Opcode::START_CALIBRATION, Opcode::CLEAR_FAULTS, Opcode::SET_SYSTEM_MODE};
+        c.opcode = ops[static_cast<std::size_t>(k / 50) % ops.size()];
+        c.adcs_mode = AdcsMode::SUN_POINT;
+        c.system_mode = SystemMode::SAFE;
+        c.arg = {10.0, 20.0, 0.0, 60.0};
+        SensorFrame f = mode_frame(k);
+        if (k > 300) f.imu_valid = false;   // and an FDIR response
+        fsw.step(f, c, u, t);
+    }
+    g_counting = false;
+    EXPECT_EQ(g_allocations.load(), 0);
 }
 
 }  // namespace

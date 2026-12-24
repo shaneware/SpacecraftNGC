@@ -21,6 +21,7 @@ from ..physics.magnetorquer import MagnetorquerAssembly, default_rods
 from ..physics.reaction_wheel import WheelAssembly
 from ..sensors              import default_sensors
 from ..analysis             import ANALYSES
+from ..layouts              import LAYOUTS
 
 from .spacecraft_panel     import SpacecraftPanel
 from .sim_control_panel    import SimControlPanel
@@ -179,7 +180,8 @@ class SpacecraftNgcApp:
 
         self._sim_ctrl = SimControlPanel(sim_tab, sensors=self._sensors, wheels=self._wheels,
                                          sc_props=self._sc_props,
-                                         on_hardware_change=self._sc_panel.refresh)
+                                         on_hardware_change=self._sc_panel.refresh,
+                                         on_layout=self._apply_layout)
         self._sim_ctrl.pack(fill='both', expand=True)
 
         # Run controls at bottom of left panel
@@ -198,6 +200,19 @@ class SpacecraftNgcApp:
 
         self._edu_panel = EducationPanel(right_frame)
         self._edu_panel.pack(fill='both', expand=True)
+
+    def _apply_layout(self, name: str):
+        """Install a hardware layout (layouts.py) on the shared spacecraft; returns its payload."""
+        sc = self._sc_props
+        layout = LAYOUTS[name]((sc.length_x, sc.length_y, sc.length_z))
+        self._sensors[:] = layout.sensors
+        if layout.rods is not None:
+            self._assembly.rods[:] = list(layout.rods)
+        if layout.wheels is not None:
+            self._wheels.wheels[:] = list(layout.wheels)
+        self._sc_panel.set_solar_panel_normals(layout.solar_panel_normals)
+        self._sc_panel.refresh()
+        return layout.payload
 
     def _build_run_controls(self, parent):
         frame = ttk.LabelFrame(parent, text="Simulation Controls", padding=6)
@@ -270,11 +285,11 @@ class SpacecraftNgcApp:
             return
 
         try:
-            cfg = self._sim_ctrl.build_sim_config(self._assembly, self._sc_props)
+            cfg = self._sim_ctrl.build_sim_config(self._assembly, self._sc_props,
+                                                  self._sc_panel.get_solar_panel_normals())
         except (ValueError, tk.TclError) as e:
             messagebox.showerror("Invalid Input", str(e))
             return
-        cfg.solar_panel_normals = self._sc_panel.get_solar_panel_normals()
         self._sc_panel.refresh()
         analysis = self._sim_ctrl.build_analysis(analysis_cls)
 

@@ -115,7 +115,9 @@ def python_source(constants, enums, messages) -> str:
         for f in m.fields:
             unit = f' [{f.unit}]' if f.unit and f.unit != '-' else ''
             if f.count > 1:
-                default = f'field(default_factory=lambda: np.zeros({f.count}))'
+                # Arrays keep their element type: bool and integer arrays must not become floats.
+                dtype = '' if f.type == 'f64' else ', dtype=bool' if f.type == 'bool' else ', dtype=int'
+                default = f'field(default_factory=lambda: np.zeros({f.count}{dtype}))'
                 py = 'np.ndarray'
             elif f.enum:
                 default, py = f'{f.type}.{enums[f.type]["values"][0][0]}', f.type
@@ -132,7 +134,8 @@ def python_source(constants, enums, messages) -> str:
         i = 0
         for f in m.fields:
             if f.count > 1:
-                expr = f'np.array(v[{i}:{i + f.count}])'
+                dtype = '' if f.type == 'f64' else ', dtype=bool' if f.type == 'bool' else ', dtype=int'
+                expr = f'np.array(v[{i}:{i + f.count}]{dtype})'
             elif f.enum:
                 expr = f'{f.type}(v[{i}])'
             else:
@@ -181,7 +184,9 @@ def cpp_source(constants, enums, messages) -> str:
         out += ['};', '']
         out.append(f'inline void pack(const {m.name}& m, std::uint8_t* out) {{')
         for f in m.fields:
-            if f.count > 1:
+            if f.count > 1 and f.enum:
+                out.append(f'    for (const auto& x : m.{f.name}) wire::put(out, static_cast<std::uint8_t>(x));')
+            elif f.count > 1:
                 out.append(f'    for (const auto& x : m.{f.name}) wire::put(out, x);')
             elif f.enum:
                 out.append(f'    wire::put(out, static_cast<std::uint8_t>(m.{f.name}));')
@@ -191,7 +196,9 @@ def cpp_source(constants, enums, messages) -> str:
         out.append(f'inline bool unpack(const std::uint8_t* in, std::size_t len, {m.name}& m) {{')
         out.append(f'    if (len < {m.name}::kWireSize) return false;')
         for f in m.fields:
-            if f.count > 1:
+            if f.count > 1 and f.enum:
+                out.append(f'    for (auto& x : m.{f.name}) {{ std::uint8_t e; wire::get(in, e); x = static_cast<{f.type}>(e); }}')
+            elif f.count > 1:
                 out.append(f'    for (auto& x : m.{f.name}) wire::get(in, x);')
             elif f.enum:
                 out.append(f'    {{ std::uint8_t e; wire::get(in, e); m.{f.name} = static_cast<{f.type}>(e); }}')

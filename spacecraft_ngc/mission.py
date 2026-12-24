@@ -123,7 +123,7 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     R('MIS-003', 'Each commanded target shall fall within the central 60% of the 10 km swath (3σ).',
       'Leaves 2 km on each side for pointing error.', 'Analysis', 5),
     R('MIS-004', 'RefSat-6 shall recover from deployer separation without ground contact.',
-      'The first ground pass may be hours after separation.', 'Analysis', 4),
+      'The first ground pass may be hours after separation.', 'Analysis', 4, check='separation_recovery'),
     R('MIS-005', 'RefSat-6 shall operate for 3 years in its 500 km sun-synchronous orbit.',
       'Mission lifetime; drives momentum management and wear.', 'Analysis', 6),
 
@@ -143,7 +143,8 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     R('ADCS-004', 'Relative pointing error shall be below 0.01° (3σ) over any 10 s while imaging.',
       'Push-broom images distort if the line of sight wanders during a strip.', 'Analysis', 5, parent='MIS-001'),
     R('ADCS-005', 'The ADCS shall slew 30° and settle within 0.1° in 120 s.',
-      'Lets the imager reach targets off the ground track on one pass.', 'Analysis', 4, parent='MIS-001'),
+      'Lets the imager reach targets off the ground track on one pass.', 'Analysis', 4, parent='MIS-001',
+      check='slew_settle'),
     R('ADCS-006', 'The wheels shall store one orbit of disturbance momentum, with no dumping, using at most '
       '50% of their capacity.',
       'Momentum dumping can be paused (rods off near the magnetometer, eclipse power limits); 2× margin.',
@@ -154,7 +155,8 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'Analysis', 1, parent='MIS-005', check='momentum_dumping'),
     R('ADCS-008', 'In sun-safe mode the solar panel shall point within 30° of the Sun using only sun sensors, '
       'magnetometer and magnetorquers.',
-      'cos 30° = 87% power: enough to charge after any single fault.', 'Analysis', 4, parent='MIS-004'),
+      'cos 30° = 87% power: enough to charge after any single fault.', 'Analysis', 4, parent='MIS-004',
+      check='sun_safe'),
     R('ADCS-009', 'All data between the ADCS flight software and the spacecraft shall pass through the '
       'messages defined in the ICD (spacecraft_ngc/fsw/ICD.md).',
       'One interface lets the same flight software run in Python, in C++ and on the flight processor.',
@@ -170,6 +172,12 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'A 0.1% error turns a 30° slew into 0.03° of attitude error, which the next star-tracker update '
       'removes; uncalibrated (0.5%), the same slew costs 0.15°, ten times the knowledge budget.',
       'Analysis', 2, parent='MIS-002', check='gyro_calibration'),
+    R('ADCS-013', 'The ADCS shall detect a failed gyro, a frozen magnetometer, a failed star tracker or a failed '
+      'reaction wheel within 3 minutes, isolate it, and continue without ground contact in the most capable '
+      'mode the remaining hardware supports.',
+      'Contacts cover minutes per orbit; a fault must be contained before the next pass.  3 minutes is 3% of an '
+      'orbit, and at the 2 °/s rate limit the attitude cannot wander far.',
+      'Analysis', 4, parent='MIS-005', check='fault_response'),
 
     # ---- Simulation: why the analysis can be believed
     R('SIM-001', 'The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.',

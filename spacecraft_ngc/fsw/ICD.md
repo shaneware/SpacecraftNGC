@@ -24,6 +24,11 @@ ActuatorCommand then Telemetry.
 | `WHEEL_AXES` | 18 | 3 × MAX_WHEELS: one spin axis (x y z) per wheel |
 | `IGRF_NMAX` | 13 | Highest degree of the onboard geomagnetic model |
 | `IGRF_COEFFS` | 196 | (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m |
+| `MAX_RODS` | 6 | Most magnetorquer rods the interface can carry |
+| `ROD_AXES` | 18 | 3 × MAX_RODS: one dipole axis (x y z) per rod |
+| `UNITS` | 11 | Units the flight software tracks the health of: one per value of Unit |
+| `EVENTS` | 4 | Event slots in one Telemetry message |
+| `COMMAND_QUEUE` | 16 | Time-tagged commands the flight software can hold |
 
 ## Enum `KnowledgeSource`
 
@@ -46,6 +51,7 @@ Where an estimated quantity came from.
 | 12 | `MEKF_SUN` | MEKF: sun sensor update |
 | 13 | `MEKF_MAG` | MEKF: magnetometer only |
 | 14 | `MEKF_GYRO` | MEKF: gyro propagation only |
+| 15 | `MODEL_FIELD` | onboard field model at the estimated attitude |
 
 ## Enum `EstimatorKind`
 
@@ -87,6 +93,129 @@ Which control law the flight software runs.
 | 3 | `PD_MAGNETIC` | PD pointing, magnetorquers |
 | 4 | `PD_WHEELS` | PD pointing, reaction wheels, magnetic momentum dumping |
 | 5 | `CAL_MANEUVER` | calibration maneuver, reaction wheels |
+| 6 | `SUN_SAFE` | sun-safe spin, magnetorquers only |
+
+## Enum `SystemMode`
+
+Spacecraft-level mode: which ADCS modes are allowed and whether the payload may be powered.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `SAFE` | safe |
+| 1 | `COMMISSIONING` | commissioning |
+| 2 | `NOMINAL` | nominal |
+
+## Enum `AdcsMode`
+
+What the attitude control system is doing.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `DIRECT` | direct: one control law, no mode manager |
+| 1 | `DETUMBLE` | detumble |
+| 2 | `SUN_SAFE` | sun-safe |
+| 3 | `SUN_POINT` | sun-point |
+| 4 | `NADIR` | nadir |
+| 5 | `TARGET` | ground target |
+| 6 | `CALIBRATION` | calibration maneuver |
+| 7 | `INERTIAL` | inertial hold |
+
+## Enum `Opcode`
+
+Ground command type.  Arguments travel in GroundCommand: exec_time, system_mode, adcs_mode and arg[4].
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `NONE` | no command |
+| 1 | `SET_SYSTEM_MODE` | set the system mode (system_mode) |
+| 2 | `SET_ADCS_MODE` | set the ADCS mode (adcs_mode) |
+| 3 | `IMAGE_TARGET` | image a ground target: arg = latitude (°), longitude (°), altitude (m), imaging duration (s) |
+| 4 | `START_CALIBRATION` | run the calibration maneuver: arg[0] = duration (s) |
+| 5 | `SET_INERTIAL_TARGET` | hold an inertial attitude: arg = quaternion, body to ECI, [x y z w] |
+| 6 | `CLEAR_FAULTS` | clear every latched fault and return isolated units to use |
+
+## Enum `CommandStatus`
+
+What the flight software did with a command.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `NONE` | none yet |
+| 1 | `ACCEPTED` | accepted into the queue |
+| 2 | `EXECUTED` | executed |
+| 3 | `REJECTED_QUEUE_FULL` | rejected: queue full |
+| 4 | `REJECTED_IN_PAST` | rejected: execution time already passed |
+| 5 | `REJECTED_BAD_ARGUMENT` | rejected: argument out of range |
+| 6 | `SKIPPED_NOT_ALLOWED` | skipped: not allowed in this mode |
+| 7 | `SKIPPED_LOW_POWER` | skipped: battery too low |
+| 8 | `SKIPPED_NO_STAR_TRACKER` | skipped: star tracker not available |
+| 9 | `SKIPPED_OUT_OF_REACH` | skipped: target beyond the off-nadir limit |
+| 10 | `SKIPPED_KEEP_OUT` | skipped: attitude would violate a keep-out constraint |
+
+## Enum `Unit`
+
+Sensors and actuators whose health the flight software tracks; index into Telemetry.unit_failed.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `IMU` | IMU |
+| 1 | `MAGNETOMETER` | magnetometer |
+| 2 | `STAR_TRACKER` | star tracker |
+| 3 | `CSS` | coarse sun sensors |
+| 4 | `SUN_SENSOR` | fine sun sensor |
+| 5 | `WHEEL_1` | wheel 1 |
+| 6 | `WHEEL_2` | wheel 2 |
+| 7 | `WHEEL_3` | wheel 3 |
+| 8 | `WHEEL_4` | wheel 4 |
+| 9 | `WHEEL_5` | wheel 5 |
+| 10 | `WHEEL_6` | wheel 6 |
+
+## Enum `Monitor`
+
+Fault-detection monitors.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `IMU_NO_DATA` | IMU gives no data |
+| 1 | `MAG_FROZEN` | magnetometer output frozen |
+| 2 | `STAR_NO_SOLUTION` | star tracker has no solution while predicted clear |
+| 3 | `WHEEL_MISMATCH` | wheel momentum does not follow the motor command |
+| 4 | `RATE_LIMIT` | body rate above the pointing-mode limit |
+| 5 | `POINTING_ERROR` | pointing error above the limit |
+| 6 | `LOW_POWER` | battery below the safe threshold |
+
+## Enum `Reason`
+
+Why a mode changed.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `NONE` | - |
+| 1 | `BOOT` | boot |
+| 2 | `RATE_LOW` | rate below the detumble exit threshold |
+| 3 | `RATE_HIGH` | rate above the detumble entry threshold |
+| 4 | `GROUND_COMMAND` | ground command |
+| 5 | `FAULT` | fault |
+| 6 | `LOW_POWER` | battery low |
+| 7 | `POWER_RECOVERED` | battery recovered |
+| 8 | `IMAGING_START` | imaging window |
+| 9 | `IMAGING_END` | imaging window ended |
+| 10 | `CALIBRATION_END` | calibration maneuver ended |
+| 11 | `NOT_SUPPORTED` | required units unavailable |
+
+## Enum `FswEvent`
+
+Events reported in Telemetry: kind, then arg and detail as noted.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `NONE` | none |
+| 1 | `SYSTEM_MODE` | system mode changed: arg = SystemMode, detail = Reason |
+| 2 | `ADCS_MODE` | ADCS mode changed: arg = AdcsMode, detail = Reason |
+| 3 | `COMMAND` | command handled: arg = cmd_seq, detail = CommandStatus |
+| 4 | `FAULT` | fault detected: arg = Monitor, detail = Unit |
+| 5 | `FAULTS_CLEARED` | faults cleared by ground command |
+| 6 | `PAYLOAD` | payload power switched: arg = 1 on, 0 off |
 
 ## Enum `InitStatus`
 
@@ -99,8 +228,11 @@ Result of loading a flight parameter table.
 | 2 | `BAD_ENUM` | an enum byte outside its range |
 | 3 | `TOO_MANY_WHEELS` | more wheels than MAX_WHEELS |
 | 4 | `BAD_IGRF_DEGREE` | IGRF degree outside 1 to IGRF_NMAX |
+| 5 | `TOO_MANY_RODS` | more rods than MAX_RODS |
+| 6 | `BAD_LIMIT` | a limit, gain or threshold not positive where it must be |
+| 7 | `BAD_MODE` | the initial ADCS mode is not allowed in the initial system mode |
 
-## `FswParams` (id 5, 3541 bytes)
+## `FswParams` (id 5, 4220 bytes)
 
 The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 
@@ -137,6 +269,57 @@ The flight parameter table, sent once before the first step.  The flight softwar
 | 3517 | `ctrl_m_max` | f64 | A·m² | Dipole limit |
 | 3525 | `ctrl_rate` | f64 | rad/s | Wheel PD slew-rate limit, or calibration-maneuver rate amplitude |
 | 3533 | `ctrl_period` | f64 | s | Calibration-maneuver base period |
+| 3541 | `ctrl_spin` | f64 | rad/s | Sun-safe spin rate about the array normal |
+| 3549 | `n_rods` | u8 | - | Magnetorquer rods fitted |
+| 3550 | `rod_axes` | f64[ROD_AXES] | - | Unit dipole axis of each rod, body axes, rod by rod |
+| 3694 | `rod_m_max` | f64[MAX_RODS] | A·m² | Dipole limit of each rod |
+| 3742 | `wheel_tau_max` | f64[MAX_WHEELS] | N·m | Motor torque limit of each wheel |
+| 3790 | `wheel_h_max` | f64[MAX_WHEELS] | N·m·s | Momentum limit of each wheel |
+| 3838 | `modes_enabled` | bool | - | Run the mode manager, guidance and FDIR; false runs the one control law in `control` |
+| 3839 | `initial_system_mode` | SystemMode | - | System mode at boot (SAFE at separation; a later phase may start elsewhere) |
+| 3840 | `initial_adcs_mode` | AdcsMode | - | ADCS mode at boot |
+| 3841 | `array_axis` | f64[3] | - | Solar-array normal, body axes |
+| 3865 | `payload_axis` | f64[3] | - | Imager boresight, body axes |
+| 3889 | `payload_track_axis` | f64[3] | - | Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis |
+| 3913 | `has_star_tracker` | bool | - | A star tracker is fitted |
+| 3914 | `star_axis` | f64[3] | - | Star-tracker boresight, body axes |
+| 3938 | `star_sun_excl` | f64 | rad | Star-tracker Sun keep-out half-cone |
+| 3946 | `star_earth_excl` | f64 | rad | Star-tracker keep-out from the Earth limb |
+| 3954 | `payload_sun_excl` | f64 | rad | Imager Sun keep-out half-cone |
+| 3962 | `detumble_exit_rate` | f64 | rad/s | DETUMBLE → SUN_SAFE below this rate |
+| 3970 | `detumble_exit_time` | f64 | s | … held for this long |
+| 3978 | `detumble_entry_rate` | f64 | rad/s | SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin) |
+| 3986 | `soc_safe` | f64 | - | State of charge below which the spacecraft goes SAFE |
+| 3994 | `soc_charge` | f64 | - | Nominal NADIR → SUN_POINT below this state of charge |
+| 4002 | `soc_resume` | f64 | - | SUN_POINT → NADIR above this state of charge |
+| 4010 | `soc_imaging` | f64 | - | Imaging allowed at or above this state of charge |
+| 4018 | `bdot_gain` | f64 | A·m²·s/T | Modes: DETUMBLE B-dot gain |
+| 4026 | `bdot_m_max` | f64 | A·m² | Modes: DETUMBLE dipole limit |
+| 4034 | `ss_gain` | f64 | A·m²·s/T | Modes: SUN_SAFE spin B-dot gain |
+| 4042 | `ss_kp` | f64 | N·m | Modes: SUN_SAFE precession gain |
+| 4050 | `ss_spin` | f64 | rad/s | Modes: SUN_SAFE spin rate about the array normal |
+| 4058 | `ss_m_max` | f64 | A·m² | Modes: SUN_SAFE dipole limit |
+| 4066 | `pt_kp` | f64 | N·m | Modes: wheel pointing proportional gain |
+| 4074 | `pt_kd` | f64 | N·m·s | Modes: wheel pointing derivative gain |
+| 4082 | `pt_dump` | f64 | 1/s | Modes: momentum-dump gain |
+| 4090 | `pt_m_max` | f64 | A·m² | Modes: momentum-dump dipole limit |
+| 4098 | `pt_rate` | f64 | rad/s | Modes: proportional-term rate cap (as PD wheels) |
+| 4106 | `cal_kd` | f64 | N·m·s | Modes: calibration-maneuver rate-tracking gain |
+| 4114 | `cal_rate` | f64 | rad/s | Modes: calibration-maneuver rate amplitude |
+| 4122 | `cal_period` | f64 | s | Modes: calibration-maneuver base period |
+| 4130 | `slew_rate` | f64 | rad/s | Guidance: slew rate limit |
+| 4138 | `slew_accel` | f64 | rad/s² | Guidance: slew acceleration limit |
+| 4146 | `max_off_nadir` | f64 | rad | Guidance: largest off-nadir angle for a ground target |
+| 4154 | `imaging_lead` | f64 | s | Guidance: slew time allowed before an imaging window starts |
+| 4162 | `fdir_enabled` | bool | - | Run the fault monitors |
+| 4163 | `fdir_imu_time` | f64 | s | IMU without data for this long: failed |
+| 4171 | `fdir_mag_samples` | u8 | - | This many identical magnetometer samples in a row: frozen |
+| 4172 | `fdir_star_time` | f64 | s | Star tracker without a solution, while predicted clear, for this long: failed |
+| 4180 | `fdir_wheel_time` | f64 | s | Wheel momentum off its command for this long: failed |
+| 4188 | `fdir_wheel_tol` | f64 | N·m | Allowed difference between commanded and measured wheel torque |
+| 4196 | `fdir_rate_limit` | f64 | rad/s | Body-rate limit in wheel pointing modes |
+| 4204 | `fdir_pointing_limit` | f64 | rad | Pointing-error limit in wheel pointing modes |
+| 4212 | `fdir_pointing_time` | f64 | s | … exceeded for this long |
 
 ## `FswInitResult` (id 6, 1 bytes)
 
@@ -146,7 +329,7 @@ The flight software's answer to FswParams: whether it accepted the table.
 |---|---|---|---|---|
 | 0 | `status` | InitStatus | - | OK, or the first problem found in the table |
 
-## `SensorFrame` (id 1, 321 bytes)
+## `SensorFrame` (id 1, 355 bytes)
 
 Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 
@@ -166,32 +349,47 @@ Everything the flight computer reads in one step: the latest sample from each se
 | 110 | `star_valid` | bool | - | Star tracker has an attitude solution |
 | 111 | `star_fresh` | bool | - | A new star-tracker solution arrived since the last step |
 | 112 | `star_q` | f64[4] | - | Measured attitude, body to ECI, [x y z w] |
-| 144 | `n_wheels` | u8 | - | Wheels fitted; only the first n_wheels entries of wheel_h are meaningful |
-| 145 | `wheel_h` | f64[MAX_WHEELS] | N·m·s | Momentum of each wheel from its tachometer |
-| 193 | `gnss_r` | f64[3] | m | Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) |
-| 217 | `gnss_v` | f64[3] | m/s | Velocity, ECI (true orbit, as gnss_r) |
-| 241 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
-| 273 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
-| 297 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
+| 144 | `css_valid` | bool | - | Coarse sun sensors see the Sun (false in eclipse) |
+| 145 | `css_fresh` | bool | - | A new coarse-sun-sensor sample arrived since the last step |
+| 146 | `css_s` | f64[3] | - | Unit vector to the Sun from the coarse sun sensors, body axes |
+| 170 | `n_wheels` | u8 | - | Wheels fitted; only the first n_wheels entries of wheel_h are meaningful |
+| 171 | `wheel_h` | f64[MAX_WHEELS] | N·m·s | Momentum of each wheel from its tachometer |
+| 219 | `eps_soc` | f64 | - | Battery state of charge, 0 to 1, from the power system |
+| 227 | `gnss_r` | f64[3] | m | Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) |
+| 251 | `gnss_v` | f64[3] | m/s | Velocity, ECI (true orbit, as gnss_r) |
+| 275 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
+| 307 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
+| 331 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
 
-## `GroundCommand` (id 2, 32 bytes)
+## `GroundCommand` (id 2, 78 bytes)
 
-What the ground (or onboard guidance, later) asks the flight software to do.
+The uplink: the radio's contact state, and at most one command per step.  In direct runs (no mode manager) q_target is the attitude to hold.
 
 | Offset | Field | Type | Unit | Meaning |
 |---|---|---|---|---|
-| 0 | `q_target` | f64[4] | - | Target attitude, body to ECI, [x y z w] |
+| 0 | `q_target` | f64[4] | - | Direct runs: target attitude, body to ECI, [x y z w] |
+| 32 | `in_contact` | bool | - | The receiver has lock on a ground station |
+| 33 | `has_command` | bool | - | This step carries a command |
+| 34 | `cmd_seq` | u8 | - | Command sequence number, echoed in the acknowledgement |
+| 35 | `opcode` | Opcode | - | Command type |
+| 36 | `exec_time` | f64 | s | When to execute, flight time; 0 = on receipt |
+| 44 | `system_mode` | SystemMode | - | SET_SYSTEM_MODE argument |
+| 45 | `adcs_mode` | AdcsMode | - | SET_ADCS_MODE argument |
+| 46 | `arg` | f64[4] | per opcode | Arguments, see Opcode |
 
-## `ActuatorCommand` (id 3, 48 bytes)
+## `ActuatorCommand` (id 3, 145 bytes)
 
-What the flight software asks of the actuators this step, body axes.  Hardware models allocate it to rods and wheels and apply their limits.
+What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits.
 
 | Offset | Field | Type | Unit | Meaning |
 |---|---|---|---|---|
 | 0 | `dipole` | f64[3] | A·m² | Magnetic dipole requested from the magnetorquers |
 | 24 | `wheel_torque` | f64[3] | N·m | Torque on the bus requested from the reaction wheels |
+| 48 | `rod_dipole` | f64[MAX_RODS] | A·m² | Dipole commanded from each rod along its axis (allocation of `dipole`) |
+| 96 | `wheel_motor_torque` | f64[MAX_WHEELS] | N·m | Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) |
+| 144 | `payload_on` | bool | - | Payload power switch |
 
-## `Telemetry` (id 4, 285 bytes)
+## `Telemetry` (id 4, 394 bytes)
 
 What the flight software believes, and where each belief came from.
 
@@ -208,3 +406,18 @@ What the flight software believes, and where each belief came from.
 | 108 | `cov` | f64[21] | rad², rad²/s, rad²/s² | Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row |
 | 276 | `nis` | f64 | - | Normalized innovation squared, summed over this step's measurement updates |
 | 284 | `nis_dof` | u8 | - | Degrees of freedom of nis (0: no update this step) |
+| 285 | `system_mode` | SystemMode | - | System mode |
+| 286 | `adcs_mode` | AdcsMode | - | ADCS mode |
+| 287 | `q_ref` | f64[4] | - | Guidance reference attitude, body to ECI, [x y z w] |
+| 319 | `omega_ref` | f64[3] | rad/s | Guidance reference rate, reference axes (body axes once the reference is tracked) |
+| 343 | `pointing_error` | f64 | rad | Angle between the estimated attitude and the reference |
+| 351 | `star_sun_margin` | f64 | rad | Predicted Sun angle from the star-tracker boresight minus its keep-out |
+| 359 | `star_earth_margin` | f64 | rad | Predicted Earth-limb angle from the star-tracker boresight minus its keep-out |
+| 367 | `payload_on` | bool | - | Payload powered |
+| 368 | `unit_failed` | bool[UNITS] | - | Unit isolated by FDIR, indexed by Unit |
+| 379 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
+| 380 | `cmd_last_status` | CommandStatus | - | What happened to it |
+| 381 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
+| 382 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
+| 386 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
+| 390 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |

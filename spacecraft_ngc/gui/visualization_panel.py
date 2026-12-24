@@ -12,6 +12,10 @@ Plot pages:
   • Calibration            — the ground tools (ground/) fitted to this run's
                              telemetry, graded against the simulation's truth.
                              Computed when the page is first opened.
+  • Modes & Operations     — system and ADCS modes, mission phases, pointing error
+                             in each mode, battery and ground contacts, isolated
+                             units; below it, the flight-software events and the
+                             operations log, merged in time order.
 """
 
 import tkinter as tk
@@ -24,6 +28,8 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from ..simulation import SimResult
 from ..analysis import AnalysisResult
+from ..fsw.messages import AdcsMode, CommandStatus, FswEvent, Monitor, Reason, SystemMode, Unit
+from ..fsw.modes import ModeConfig
 from ..consistency import chi2_band, consistency
 from ..physics.disturbances import DISTURBANCES
 from ..utils.quaternions import quat_rotate, quat_to_dcm
@@ -114,7 +120,8 @@ class VisualizationPanel(ttk.Frame):
         self._plot_nb = ttk.Notebook(right_frame)
         self._plot_nb.pack(fill='both', expand=True)
         pages = {name: ttk.Frame(self._plot_nb) for name in
-                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration')}
+                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration',
+                  'Modes & Operations')}
         for name, page in pages.items():
             self._plot_nb.add(page, text=name)
         self._build_plots(pages['Attitude & Power'])
@@ -123,6 +130,7 @@ class VisualizationPanel(ttk.Frame):
         self._dist_fig, self._dist_canvas = self._figure(pages['Disturbances'])
         self._cal_fig, self._cal_canvas = self._figure(pages['Calibration'])
         self._cal_page, self._cal_stale = pages['Calibration'], False
+        self._build_ops_page(pages['Modes & Operations'])
         self._plot_nb.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
 
         # ---- Playback controls ----
@@ -453,6 +461,135 @@ class VisualizationPanel(ttk.Frame):
         axes[-1].set_xlabel('Time (min)', color=TEXT, fontsize=7)
         self._dist_canvas.draw()
 
+    # ------------------------------------------------------------------
+    # Modes & Operations page
+    # ------------------------------------------------------------------
+
+    def _build_ops_page(self, page):
+        pane = ttk.PanedWindow(page, orient='vertical')
+        pane.pack(fill='both', expand=True)
+        top, bottom = ttk.Frame(pane), ttk.Frame(pane)
+        pane.add(top, weight=3)
+        pane.add(bottom, weight=1)
+        self._ops_fig, self._ops_canvas = self._figure(top)
+        self._ops_log = tk.Text(bottom, height=8, bg=BG2, fg=TEXT, font=('Courier', 8), wrap='none')
+        scroll = ttk.Scrollbar(bottom, orient='vertical', command=self._ops_log.yview)
+        self._ops_log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        self._ops_log.pack(fill='both', expand=True)
+        self._ops_log.tag_configure('fsw', foreground=ACCENT)
+        self._ops_log.tag_configure('fault', foreground=RED)
+        self._ops_log.tag_configure('ground', foreground=GREEN)
+
+    @staticmethod
+    def _describe_event(kind, arg, detail) -> tuple[str, str]:
+        """(text, tag) for one flight-software event."""
+        if kind == FswEvent.SYSTEM_MODE:
+            return f'system mode {SystemMode(arg).name}  ({Reason(detail).name})', 'fsw'
+        if kind == FswEvent.ADCS_MODE:
+            return f'ADCS mode {AdcsMode(arg).name}  ({Reason(detail).name})', 'fsw'
+        if kind == FswEvent.FAULT:
+            unit = Unit(detail).name if detail < len(Unit) else '-'
+            return f'FAULT {Monitor(arg).name}  (unit {unit})', 'fault'
+        if kind == FswEvent.COMMAND:
+            return f'command #{arg}: {CommandStatus(detail).name}', 'fsw'
+        if kind == FswEvent.PAYLOAD:
+            return f'payload {"on" if arg else "off"}', 'fsw'
+        return kind.name, 'fsw'
+
+    def _update_ops_page(self, result: SimResult):
+        fig = self._ops_fig
+        fig.clear()
+        self._ops_log.config(state='normal')
+        self._ops_log.delete('1.0', 'end')
+        if not result.modes_enabled:
+            fig.text(0.5, 0.5, 'Direct run: one control law, no mode manager.\n'
+                               '(Sim Config → Mission → fly mission phases)', ha='center', va='center',
+                     color=TEXT, fontsize=9)
+            self._ops_canvas.draw()
+            self._ops_log.config(state='disabled')
+            return
+        m = result.modes or ModeConfig()
+        t = result.t / 60.0
+        axes = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [1.3, 1, 1, 0.8]})
+        fig.subplots_adjust(hspace=0.35, left=0.17, right=0.97, top=0.95, bottom=0.08)
+
+        # 1. modes: ADCS mode as a step trace, system mode as background bands
+        ax = axes[0]
+        self._style(ax, 'Modes (band: system mode)', '')
+        band = {SystemMode.SAFE: RED, SystemMode.COMMISSIONING: YELLOW, SystemMode.NOMINAL: GREEN}
+        sm = result.system_mode_hist
+        edges = np.flatnonzero(np.diff(sm)) + 1
+        for i0, i1 in zip(np.r_[0, edges], np.r_[edges, len(sm)]):
+            ax.axvspan(t[i0], t[min(i1, len(t) - 1)], color=band[SystemMode(sm[i0])], alpha=0.12, lw=0)
+        ax.step(t, result.adcs_mode_hist, where='post', color=ACCENT, linewidth=1.2)
+        used = sorted(set(int(x) for x in result.adcs_mode_hist))
+        ax.set_yticks(used)
+        ax.set_yticklabels([AdcsMode(x).name for x in used], fontsize=6)
+        on = result.payload_on_hist
+        if on.any():
+            ax.plot(t[on], result.adcs_mode_hist[on], '|', color=ORANGE, markersize=8, label='payload on')
+            self._legend(ax, loc='lower right')
+        for s in SystemMode:
+            ax.plot([], [], color=band[s], alpha=0.4, linewidth=6, label=s.name)
+        self._legend(ax, loc='upper right', ncol=4)
+
+        # 2. pointing error in the mode flown (NaN where the mode points nowhere)
+        ax = axes[1]
+        self._style(ax, 'Pointing error in mode: reference, or array to Sun in sun-safe', 'deg')
+        err = np.where(result.angle_error_hist > 0, result.angle_error_hist, np.nan)
+        ax.semilogy(t, err, color=RED, linewidth=1.0, label='true')
+        ax.axhline(0.1, color=YELLOW, linewidth=0.8, linestyle='--', label='0.1° (ADCS-002)')
+        ax.axhline(30.0, color=ORANGE, linewidth=0.8, linestyle='--', label='30° (ADCS-008)')
+        self._legend(ax, loc='upper right', ncol=3)
+
+        # 3. battery, with the mode thresholds and ground contacts
+        ax = axes[2]
+        self._style(ax, 'Battery state of charge (shaded: ground contact)', 'SOC')
+        ax.plot(t, result.soc_hist, color=YELLOW, linewidth=1.3)
+        for level, label, c in ((m.soc_safe, 'safe', RED), (m.soc_charge, 'sun-point', ORANGE),
+                                (m.soc_resume, 'resume', GREEN)):
+            ax.axhline(level, color=c, linewidth=0.7, linestyle=':', label=f'{label} {level:.0%}')
+        contact = np.array([bool(c) for c in result.contact_hist])
+        if contact.any():
+            ax.fill_between(t, 0, 1, where=contact, color=GREEN, alpha=0.15, lw=0)
+        ax.set_ylim(0, 1.02)
+        self._legend(ax, loc='lower right', ncol=3)
+
+        # 4. isolated units
+        ax = axes[3]
+        self._style(ax, 'Units isolated by FDIR', '')
+        failed = result.unit_failed_hist
+        rows = [u for u in range(failed.shape[1]) if failed[:, u].any()]
+        for k, u in enumerate(rows):
+            ax.fill_between(t, k - 0.35, k + 0.35, where=failed[:, u], color=RED, alpha=0.7, lw=0)
+        ax.set_yticks(range(len(rows)))
+        ax.set_yticklabels([Unit(u).name for u in rows], fontsize=6)
+        ax.set_ylim(-0.6, max(len(rows), 1) - 0.4)
+        if not rows:
+            ax.text(0.5, 0.5, 'none', transform=ax.transAxes, ha='center', va='center', color=TEXT, fontsize=8)
+        axes[-1].set_xlabel('Time (min)', color=TEXT, fontsize=7)
+
+        # mission phases on every panel, from the phase in force at each sample (✗: overran its cap)
+        ph = result.phase_hist
+        overran = {n for n, _, _, done in result.phases if not done}
+        for i in np.r_[0, np.flatnonzero(np.diff(ph)) + 1] if len(ph) else []:
+            if ph[i] <= 0:
+                continue
+            for a in axes:
+                a.axvline(t[i], color=PURPLE, linewidth=0.7, alpha=0.8)
+            axes[0].text(t[i], 1.02, f' P{ph[i]}' + (' ✗' if ph[i] in overran else ''), color=PURPLE,
+                         fontsize=7, transform=axes[0].get_xaxis_transform())
+        self._ops_canvas.draw()
+
+        # the log: flight-software events (blue, faults red) and the ground (green), in time order
+        lines = [(float(t_), *self._describe_event(k, a, d)) for t_, k, a, d in result.events
+                 if k != FswEvent.NONE]
+        lines += [(float(t_), f'GROUND  {text}', 'ground') for t_, text in result.ops_log]
+        for t_, text, tag in sorted(lines, key=lambda x: x[0]):
+            self._ops_log.insert('end', f'{t_:9.0f} s  {text}\n', tag)
+        self._ops_log.config(state='disabled')
+
     def _maybe_update_calibration(self):
         """Fit the ground calibration only when its page is showing: it evaluates IGRF at every sample."""
         if self._cal_stale and self._result is not None and \
@@ -629,6 +766,7 @@ class VisualizationPanel(ttk.Frame):
         self._update_sensor_plots(result)
         self._update_actuator_plots(result)
         self._update_disturbance_plots(result)
+        self._update_ops_page(result)
         self._cal_stale = True
         self._maybe_update_calibration()
         self._update_3d(0)

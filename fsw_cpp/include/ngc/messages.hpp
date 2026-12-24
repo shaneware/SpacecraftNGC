@@ -17,6 +17,11 @@ constexpr std::size_t MAX_WHEELS = 6;  // Most reaction wheels the interface can
 constexpr std::size_t WHEEL_AXES = 18;  // 3 × MAX_WHEELS: one spin axis (x y z) per wheel
 constexpr std::size_t IGRF_NMAX = 13;  // Highest degree of the onboard geomagnetic model
 constexpr std::size_t IGRF_COEFFS = 196;  // (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m
+constexpr std::size_t MAX_RODS = 6;  // Most magnetorquer rods the interface can carry
+constexpr std::size_t ROD_AXES = 18;  // 3 × MAX_RODS: one dipole axis (x y z) per rod
+constexpr std::size_t UNITS = 11;  // Units the flight software tracks the health of: one per value of Unit
+constexpr std::size_t EVENTS = 4;  // Event slots in one Telemetry message
+constexpr std::size_t COMMAND_QUEUE = 16;  // Time-tagged commands the flight software can hold
 
 // Where an estimated quantity came from
 enum class KnowledgeSource : std::uint8_t {
@@ -35,6 +40,7 @@ enum class KnowledgeSource : std::uint8_t {
     MEKF_SUN = 12,  // MEKF: sun sensor update
     MEKF_MAG = 13,  // MEKF: magnetometer only
     MEKF_GYRO = 14,  // MEKF: gyro propagation only
+    MODEL_FIELD = 15,  // onboard field model at the estimated attitude
 };
 
 // Which estimator the flight software runs
@@ -64,6 +70,105 @@ enum class ControlLawKind : std::uint8_t {
     PD_MAGNETIC = 3,  // PD pointing, magnetorquers
     PD_WHEELS = 4,  // PD pointing, reaction wheels, magnetic momentum dumping
     CAL_MANEUVER = 5,  // calibration maneuver, reaction wheels
+    SUN_SAFE = 6,  // sun-safe spin, magnetorquers only
+};
+
+// Spacecraft-level mode: which ADCS modes are allowed and whether the payload may be powered
+enum class SystemMode : std::uint8_t {
+    SAFE = 0,  // safe
+    COMMISSIONING = 1,  // commissioning
+    NOMINAL = 2,  // nominal
+};
+
+// What the attitude control system is doing
+enum class AdcsMode : std::uint8_t {
+    DIRECT = 0,  // direct: one control law, no mode manager
+    DETUMBLE = 1,  // detumble
+    SUN_SAFE = 2,  // sun-safe
+    SUN_POINT = 3,  // sun-point
+    NADIR = 4,  // nadir
+    TARGET = 5,  // ground target
+    CALIBRATION = 6,  // calibration maneuver
+    INERTIAL = 7,  // inertial hold
+};
+
+// Ground command type.  Arguments travel in GroundCommand: exec_time, system_mode, adcs_mode and arg[4]
+enum class Opcode : std::uint8_t {
+    NONE = 0,  // no command
+    SET_SYSTEM_MODE = 1,  // set the system mode (system_mode)
+    SET_ADCS_MODE = 2,  // set the ADCS mode (adcs_mode)
+    IMAGE_TARGET = 3,  // image a ground target: arg = latitude (°), longitude (°), altitude (m), imaging duration (s)
+    START_CALIBRATION = 4,  // run the calibration maneuver: arg[0] = duration (s)
+    SET_INERTIAL_TARGET = 5,  // hold an inertial attitude: arg = quaternion, body to ECI, [x y z w]
+    CLEAR_FAULTS = 6,  // clear every latched fault and return isolated units to use
+};
+
+// What the flight software did with a command
+enum class CommandStatus : std::uint8_t {
+    NONE = 0,  // none yet
+    ACCEPTED = 1,  // accepted into the queue
+    EXECUTED = 2,  // executed
+    REJECTED_QUEUE_FULL = 3,  // rejected: queue full
+    REJECTED_IN_PAST = 4,  // rejected: execution time already passed
+    REJECTED_BAD_ARGUMENT = 5,  // rejected: argument out of range
+    SKIPPED_NOT_ALLOWED = 6,  // skipped: not allowed in this mode
+    SKIPPED_LOW_POWER = 7,  // skipped: battery too low
+    SKIPPED_NO_STAR_TRACKER = 8,  // skipped: star tracker not available
+    SKIPPED_OUT_OF_REACH = 9,  // skipped: target beyond the off-nadir limit
+    SKIPPED_KEEP_OUT = 10,  // skipped: attitude would violate a keep-out constraint
+};
+
+// Sensors and actuators whose health the flight software tracks; index into Telemetry.unit_failed
+enum class Unit : std::uint8_t {
+    IMU = 0,  // IMU
+    MAGNETOMETER = 1,  // magnetometer
+    STAR_TRACKER = 2,  // star tracker
+    CSS = 3,  // coarse sun sensors
+    SUN_SENSOR = 4,  // fine sun sensor
+    WHEEL_1 = 5,  // wheel 1
+    WHEEL_2 = 6,  // wheel 2
+    WHEEL_3 = 7,  // wheel 3
+    WHEEL_4 = 8,  // wheel 4
+    WHEEL_5 = 9,  // wheel 5
+    WHEEL_6 = 10,  // wheel 6
+};
+
+// Fault-detection monitors
+enum class Monitor : std::uint8_t {
+    IMU_NO_DATA = 0,  // IMU gives no data
+    MAG_FROZEN = 1,  // magnetometer output frozen
+    STAR_NO_SOLUTION = 2,  // star tracker has no solution while predicted clear
+    WHEEL_MISMATCH = 3,  // wheel momentum does not follow the motor command
+    RATE_LIMIT = 4,  // body rate above the pointing-mode limit
+    POINTING_ERROR = 5,  // pointing error above the limit
+    LOW_POWER = 6,  // battery below the safe threshold
+};
+
+// Why a mode changed
+enum class Reason : std::uint8_t {
+    NONE = 0,  // -
+    BOOT = 1,  // boot
+    RATE_LOW = 2,  // rate below the detumble exit threshold
+    RATE_HIGH = 3,  // rate above the detumble entry threshold
+    GROUND_COMMAND = 4,  // ground command
+    FAULT = 5,  // fault
+    LOW_POWER = 6,  // battery low
+    POWER_RECOVERED = 7,  // battery recovered
+    IMAGING_START = 8,  // imaging window
+    IMAGING_END = 9,  // imaging window ended
+    CALIBRATION_END = 10,  // calibration maneuver ended
+    NOT_SUPPORTED = 11,  // required units unavailable
+};
+
+// Events reported in Telemetry: kind, then arg and detail as noted
+enum class FswEvent : std::uint8_t {
+    NONE = 0,  // none
+    SYSTEM_MODE = 1,  // system mode changed: arg = SystemMode, detail = Reason
+    ADCS_MODE = 2,  // ADCS mode changed: arg = AdcsMode, detail = Reason
+    COMMAND = 3,  // command handled: arg = cmd_seq, detail = CommandStatus
+    FAULT = 4,  // fault detected: arg = Monitor, detail = Unit
+    FAULTS_CLEARED = 5,  // faults cleared by ground command
+    PAYLOAD = 6,  // payload power switched: arg = 1 on, 0 off
 };
 
 // Result of loading a flight parameter table
@@ -73,6 +178,9 @@ enum class InitStatus : std::uint8_t {
     BAD_ENUM = 2,  // an enum byte outside its range
     TOO_MANY_WHEELS = 3,  // more wheels than MAX_WHEELS
     BAD_IGRF_DEGREE = 4,  // IGRF degree outside 1 to IGRF_NMAX
+    TOO_MANY_RODS = 5,  // more rods than MAX_RODS
+    BAD_LIMIT = 6,  // a limit, gain or threshold not positive where it must be
+    BAD_MODE = 7,  // the initial ADCS mode is not allowed in the initial system mode
 };
 
 namespace wire {
@@ -87,7 +195,7 @@ inline void get(const std::uint8_t*& p, bool& v) { v = *p++ != 0; }
 // The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 struct FswParams {
     static constexpr std::uint16_t kMsgId = 5;
-    static constexpr std::size_t kWireSize = 3541;
+    static constexpr std::size_t kWireSize = 4220;
     double dt{};  // Control period: time between steps [s]
     double epoch_jd{};  // Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
     std::array<double, 9> inertia{};  // Spacecraft inertia, body axes, row by row [kg·m²]
@@ -119,6 +227,57 @@ struct FswParams {
     double ctrl_m_max{};  // Dipole limit [A·m²]
     double ctrl_rate{};  // Wheel PD slew-rate limit, or calibration-maneuver rate amplitude [rad/s]
     double ctrl_period{};  // Calibration-maneuver base period [s]
+    double ctrl_spin{};  // Sun-safe spin rate about the array normal [rad/s]
+    std::uint8_t n_rods{};  // Magnetorquer rods fitted
+    std::array<double, ROD_AXES> rod_axes{};  // Unit dipole axis of each rod, body axes, rod by rod
+    std::array<double, MAX_RODS> rod_m_max{};  // Dipole limit of each rod [A·m²]
+    std::array<double, MAX_WHEELS> wheel_tau_max{};  // Motor torque limit of each wheel [N·m]
+    std::array<double, MAX_WHEELS> wheel_h_max{};  // Momentum limit of each wheel [N·m·s]
+    bool modes_enabled{};  // Run the mode manager, guidance and FDIR; false runs the one control law in `control`
+    SystemMode initial_system_mode{};  // System mode at boot (SAFE at separation; a later phase may start elsewhere)
+    AdcsMode initial_adcs_mode{};  // ADCS mode at boot
+    std::array<double, 3> array_axis{};  // Solar-array normal, body axes
+    std::array<double, 3> payload_axis{};  // Imager boresight, body axes
+    std::array<double, 3> payload_track_axis{};  // Imager along-track direction (detector lines across it), body axes, perpendicular to payload_axis
+    bool has_star_tracker{};  // A star tracker is fitted
+    std::array<double, 3> star_axis{};  // Star-tracker boresight, body axes
+    double star_sun_excl{};  // Star-tracker Sun keep-out half-cone [rad]
+    double star_earth_excl{};  // Star-tracker keep-out from the Earth limb [rad]
+    double payload_sun_excl{};  // Imager Sun keep-out half-cone [rad]
+    double detumble_exit_rate{};  // DETUMBLE → SUN_SAFE below this rate [rad/s]
+    double detumble_exit_time{};  // … held for this long [s]
+    double detumble_entry_rate{};  // SUN_SAFE → DETUMBLE above this rate (set above the sun-safe spin) [rad/s]
+    double soc_safe{};  // State of charge below which the spacecraft goes SAFE
+    double soc_charge{};  // Nominal NADIR → SUN_POINT below this state of charge
+    double soc_resume{};  // SUN_POINT → NADIR above this state of charge
+    double soc_imaging{};  // Imaging allowed at or above this state of charge
+    double bdot_gain{};  // Modes: DETUMBLE B-dot gain [A·m²·s/T]
+    double bdot_m_max{};  // Modes: DETUMBLE dipole limit [A·m²]
+    double ss_gain{};  // Modes: SUN_SAFE spin B-dot gain [A·m²·s/T]
+    double ss_kp{};  // Modes: SUN_SAFE precession gain [N·m]
+    double ss_spin{};  // Modes: SUN_SAFE spin rate about the array normal [rad/s]
+    double ss_m_max{};  // Modes: SUN_SAFE dipole limit [A·m²]
+    double pt_kp{};  // Modes: wheel pointing proportional gain [N·m]
+    double pt_kd{};  // Modes: wheel pointing derivative gain [N·m·s]
+    double pt_dump{};  // Modes: momentum-dump gain [1/s]
+    double pt_m_max{};  // Modes: momentum-dump dipole limit [A·m²]
+    double pt_rate{};  // Modes: proportional-term rate cap (as PD wheels) [rad/s]
+    double cal_kd{};  // Modes: calibration-maneuver rate-tracking gain [N·m·s]
+    double cal_rate{};  // Modes: calibration-maneuver rate amplitude [rad/s]
+    double cal_period{};  // Modes: calibration-maneuver base period [s]
+    double slew_rate{};  // Guidance: slew rate limit [rad/s]
+    double slew_accel{};  // Guidance: slew acceleration limit [rad/s²]
+    double max_off_nadir{};  // Guidance: largest off-nadir angle for a ground target [rad]
+    double imaging_lead{};  // Guidance: slew time allowed before an imaging window starts [s]
+    bool fdir_enabled{};  // Run the fault monitors
+    double fdir_imu_time{};  // IMU without data for this long: failed [s]
+    std::uint8_t fdir_mag_samples{};  // This many identical magnetometer samples in a row: frozen
+    double fdir_star_time{};  // Star tracker without a solution, while predicted clear, for this long: failed [s]
+    double fdir_wheel_time{};  // Wheel momentum off its command for this long: failed [s]
+    double fdir_wheel_tol{};  // Allowed difference between commanded and measured wheel torque [N·m]
+    double fdir_rate_limit{};  // Body-rate limit in wheel pointing modes [rad/s]
+    double fdir_pointing_limit{};  // Pointing-error limit in wheel pointing modes [rad]
+    double fdir_pointing_time{};  // … exceeded for this long [s]
 };
 
 inline void pack(const FswParams& m, std::uint8_t* out) {
@@ -153,6 +312,57 @@ inline void pack(const FswParams& m, std::uint8_t* out) {
     wire::put(out, m.ctrl_m_max);
     wire::put(out, m.ctrl_rate);
     wire::put(out, m.ctrl_period);
+    wire::put(out, m.ctrl_spin);
+    wire::put(out, m.n_rods);
+    for (const auto& x : m.rod_axes) wire::put(out, x);
+    for (const auto& x : m.rod_m_max) wire::put(out, x);
+    for (const auto& x : m.wheel_tau_max) wire::put(out, x);
+    for (const auto& x : m.wheel_h_max) wire::put(out, x);
+    wire::put(out, m.modes_enabled);
+    wire::put(out, static_cast<std::uint8_t>(m.initial_system_mode));
+    wire::put(out, static_cast<std::uint8_t>(m.initial_adcs_mode));
+    for (const auto& x : m.array_axis) wire::put(out, x);
+    for (const auto& x : m.payload_axis) wire::put(out, x);
+    for (const auto& x : m.payload_track_axis) wire::put(out, x);
+    wire::put(out, m.has_star_tracker);
+    for (const auto& x : m.star_axis) wire::put(out, x);
+    wire::put(out, m.star_sun_excl);
+    wire::put(out, m.star_earth_excl);
+    wire::put(out, m.payload_sun_excl);
+    wire::put(out, m.detumble_exit_rate);
+    wire::put(out, m.detumble_exit_time);
+    wire::put(out, m.detumble_entry_rate);
+    wire::put(out, m.soc_safe);
+    wire::put(out, m.soc_charge);
+    wire::put(out, m.soc_resume);
+    wire::put(out, m.soc_imaging);
+    wire::put(out, m.bdot_gain);
+    wire::put(out, m.bdot_m_max);
+    wire::put(out, m.ss_gain);
+    wire::put(out, m.ss_kp);
+    wire::put(out, m.ss_spin);
+    wire::put(out, m.ss_m_max);
+    wire::put(out, m.pt_kp);
+    wire::put(out, m.pt_kd);
+    wire::put(out, m.pt_dump);
+    wire::put(out, m.pt_m_max);
+    wire::put(out, m.pt_rate);
+    wire::put(out, m.cal_kd);
+    wire::put(out, m.cal_rate);
+    wire::put(out, m.cal_period);
+    wire::put(out, m.slew_rate);
+    wire::put(out, m.slew_accel);
+    wire::put(out, m.max_off_nadir);
+    wire::put(out, m.imaging_lead);
+    wire::put(out, m.fdir_enabled);
+    wire::put(out, m.fdir_imu_time);
+    wire::put(out, m.fdir_mag_samples);
+    wire::put(out, m.fdir_star_time);
+    wire::put(out, m.fdir_wheel_time);
+    wire::put(out, m.fdir_wheel_tol);
+    wire::put(out, m.fdir_rate_limit);
+    wire::put(out, m.fdir_pointing_limit);
+    wire::put(out, m.fdir_pointing_time);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
@@ -188,6 +398,57 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
     wire::get(in, m.ctrl_m_max);
     wire::get(in, m.ctrl_rate);
     wire::get(in, m.ctrl_period);
+    wire::get(in, m.ctrl_spin);
+    wire::get(in, m.n_rods);
+    for (auto& x : m.rod_axes) wire::get(in, x);
+    for (auto& x : m.rod_m_max) wire::get(in, x);
+    for (auto& x : m.wheel_tau_max) wire::get(in, x);
+    for (auto& x : m.wheel_h_max) wire::get(in, x);
+    wire::get(in, m.modes_enabled);
+    { std::uint8_t e; wire::get(in, e); m.initial_system_mode = static_cast<SystemMode>(e); }
+    { std::uint8_t e; wire::get(in, e); m.initial_adcs_mode = static_cast<AdcsMode>(e); }
+    for (auto& x : m.array_axis) wire::get(in, x);
+    for (auto& x : m.payload_axis) wire::get(in, x);
+    for (auto& x : m.payload_track_axis) wire::get(in, x);
+    wire::get(in, m.has_star_tracker);
+    for (auto& x : m.star_axis) wire::get(in, x);
+    wire::get(in, m.star_sun_excl);
+    wire::get(in, m.star_earth_excl);
+    wire::get(in, m.payload_sun_excl);
+    wire::get(in, m.detumble_exit_rate);
+    wire::get(in, m.detumble_exit_time);
+    wire::get(in, m.detumble_entry_rate);
+    wire::get(in, m.soc_safe);
+    wire::get(in, m.soc_charge);
+    wire::get(in, m.soc_resume);
+    wire::get(in, m.soc_imaging);
+    wire::get(in, m.bdot_gain);
+    wire::get(in, m.bdot_m_max);
+    wire::get(in, m.ss_gain);
+    wire::get(in, m.ss_kp);
+    wire::get(in, m.ss_spin);
+    wire::get(in, m.ss_m_max);
+    wire::get(in, m.pt_kp);
+    wire::get(in, m.pt_kd);
+    wire::get(in, m.pt_dump);
+    wire::get(in, m.pt_m_max);
+    wire::get(in, m.pt_rate);
+    wire::get(in, m.cal_kd);
+    wire::get(in, m.cal_rate);
+    wire::get(in, m.cal_period);
+    wire::get(in, m.slew_rate);
+    wire::get(in, m.slew_accel);
+    wire::get(in, m.max_off_nadir);
+    wire::get(in, m.imaging_lead);
+    wire::get(in, m.fdir_enabled);
+    wire::get(in, m.fdir_imu_time);
+    wire::get(in, m.fdir_mag_samples);
+    wire::get(in, m.fdir_star_time);
+    wire::get(in, m.fdir_wheel_time);
+    wire::get(in, m.fdir_wheel_tol);
+    wire::get(in, m.fdir_rate_limit);
+    wire::get(in, m.fdir_pointing_limit);
+    wire::get(in, m.fdir_pointing_time);
     return true;
 }
 
@@ -211,7 +472,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswInitResult& m) {
 // Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 struct SensorFrame {
     static constexpr std::uint16_t kMsgId = 1;
-    static constexpr std::size_t kWireSize = 321;
+    static constexpr std::size_t kWireSize = 355;
     double t{};  // Flight-computer time since the epoch [s]
     bool imu_valid{};  // IMU sample usable
     bool imu_fresh{};  // A new IMU sample arrived since the last step
@@ -226,8 +487,12 @@ struct SensorFrame {
     bool star_valid{};  // Star tracker has an attitude solution
     bool star_fresh{};  // A new star-tracker solution arrived since the last step
     std::array<double, 4> star_q{};  // Measured attitude, body to ECI, [x y z w]
+    bool css_valid{};  // Coarse sun sensors see the Sun (false in eclipse)
+    bool css_fresh{};  // A new coarse-sun-sensor sample arrived since the last step
+    std::array<double, 3> css_s{};  // Unit vector to the Sun from the coarse sun sensors, body axes
     std::uint8_t n_wheels{};  // Wheels fitted; only the first n_wheels entries of wheel_h are meaningful
     std::array<double, MAX_WHEELS> wheel_h{};  // Momentum of each wheel from its tachometer [N·m·s]
+    double eps_soc{};  // Battery state of charge, 0 to 1, from the power system
     std::array<double, 3> gnss_r{};  // Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) [m]
     std::array<double, 3> gnss_v{};  // Velocity, ECI (true orbit, as gnss_r) [m/s]
     std::array<double, 4> sim_truth_q{};  // SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it
@@ -250,8 +515,12 @@ inline void pack(const SensorFrame& m, std::uint8_t* out) {
     wire::put(out, m.star_valid);
     wire::put(out, m.star_fresh);
     for (const auto& x : m.star_q) wire::put(out, x);
+    wire::put(out, m.css_valid);
+    wire::put(out, m.css_fresh);
+    for (const auto& x : m.css_s) wire::put(out, x);
     wire::put(out, m.n_wheels);
     for (const auto& x : m.wheel_h) wire::put(out, x);
+    wire::put(out, m.eps_soc);
     for (const auto& x : m.gnss_r) wire::put(out, x);
     for (const auto& x : m.gnss_v) wire::put(out, x);
     for (const auto& x : m.sim_truth_q) wire::put(out, x);
@@ -275,8 +544,12 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, SensorFrame& m) {
     wire::get(in, m.star_valid);
     wire::get(in, m.star_fresh);
     for (auto& x : m.star_q) wire::get(in, x);
+    wire::get(in, m.css_valid);
+    wire::get(in, m.css_fresh);
+    for (auto& x : m.css_s) wire::get(in, x);
     wire::get(in, m.n_wheels);
     for (auto& x : m.wheel_h) wire::get(in, x);
+    wire::get(in, m.eps_soc);
     for (auto& x : m.gnss_r) wire::get(in, x);
     for (auto& x : m.gnss_v) wire::get(in, x);
     for (auto& x : m.sim_truth_q) wire::get(in, x);
@@ -285,47 +558,80 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, SensorFrame& m) {
     return true;
 }
 
-// What the ground (or onboard guidance, later) asks the flight software to do.
+// The uplink: the radio's contact state, and at most one command per step.  In direct runs (no mode manager) q_target is the attitude to hold.
 struct GroundCommand {
     static constexpr std::uint16_t kMsgId = 2;
-    static constexpr std::size_t kWireSize = 32;
-    std::array<double, 4> q_target{};  // Target attitude, body to ECI, [x y z w]
+    static constexpr std::size_t kWireSize = 78;
+    std::array<double, 4> q_target{};  // Direct runs: target attitude, body to ECI, [x y z w]
+    bool in_contact{};  // The receiver has lock on a ground station
+    bool has_command{};  // This step carries a command
+    std::uint8_t cmd_seq{};  // Command sequence number, echoed in the acknowledgement
+    Opcode opcode{};  // Command type
+    double exec_time{};  // When to execute, flight time; 0 = on receipt [s]
+    SystemMode system_mode{};  // SET_SYSTEM_MODE argument
+    AdcsMode adcs_mode{};  // SET_ADCS_MODE argument
+    std::array<double, 4> arg{};  // Arguments, see Opcode [per opcode]
 };
 
 inline void pack(const GroundCommand& m, std::uint8_t* out) {
     for (const auto& x : m.q_target) wire::put(out, x);
+    wire::put(out, m.in_contact);
+    wire::put(out, m.has_command);
+    wire::put(out, m.cmd_seq);
+    wire::put(out, static_cast<std::uint8_t>(m.opcode));
+    wire::put(out, m.exec_time);
+    wire::put(out, static_cast<std::uint8_t>(m.system_mode));
+    wire::put(out, static_cast<std::uint8_t>(m.adcs_mode));
+    for (const auto& x : m.arg) wire::put(out, x);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, GroundCommand& m) {
     if (len < GroundCommand::kWireSize) return false;
     for (auto& x : m.q_target) wire::get(in, x);
+    wire::get(in, m.in_contact);
+    wire::get(in, m.has_command);
+    wire::get(in, m.cmd_seq);
+    { std::uint8_t e; wire::get(in, e); m.opcode = static_cast<Opcode>(e); }
+    wire::get(in, m.exec_time);
+    { std::uint8_t e; wire::get(in, e); m.system_mode = static_cast<SystemMode>(e); }
+    { std::uint8_t e; wire::get(in, e); m.adcs_mode = static_cast<AdcsMode>(e); }
+    for (auto& x : m.arg) wire::get(in, x);
     return true;
 }
 
-// What the flight software asks of the actuators this step, body axes.  Hardware models allocate it to rods and wheels and apply their limits.
+// What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits.
 struct ActuatorCommand {
     static constexpr std::uint16_t kMsgId = 3;
-    static constexpr std::size_t kWireSize = 48;
+    static constexpr std::size_t kWireSize = 145;
     std::array<double, 3> dipole{};  // Magnetic dipole requested from the magnetorquers [A·m²]
     std::array<double, 3> wheel_torque{};  // Torque on the bus requested from the reaction wheels [N·m]
+    std::array<double, MAX_RODS> rod_dipole{};  // Dipole commanded from each rod along its axis (allocation of `dipole`) [A·m²]
+    std::array<double, MAX_WHEELS> wheel_motor_torque{};  // Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) [N·m]
+    bool payload_on{};  // Payload power switch
 };
 
 inline void pack(const ActuatorCommand& m, std::uint8_t* out) {
     for (const auto& x : m.dipole) wire::put(out, x);
     for (const auto& x : m.wheel_torque) wire::put(out, x);
+    for (const auto& x : m.rod_dipole) wire::put(out, x);
+    for (const auto& x : m.wheel_motor_torque) wire::put(out, x);
+    wire::put(out, m.payload_on);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) {
     if (len < ActuatorCommand::kWireSize) return false;
     for (auto& x : m.dipole) wire::get(in, x);
     for (auto& x : m.wheel_torque) wire::get(in, x);
+    for (auto& x : m.rod_dipole) wire::get(in, x);
+    for (auto& x : m.wheel_motor_torque) wire::get(in, x);
+    wire::get(in, m.payload_on);
     return true;
 }
 
 // What the flight software believes, and where each belief came from.
 struct Telemetry {
     static constexpr std::uint16_t kMsgId = 4;
-    static constexpr std::size_t kWireSize = 285;
+    static constexpr std::size_t kWireSize = 394;
     std::array<double, 4> q_est{};  // Estimated attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_est{};  // Estimated body rate [rad/s]
     std::array<double, 3> B_est{};  // Field the controller used, body axes [T]
@@ -337,6 +643,21 @@ struct Telemetry {
     std::array<double, 21> cov{};  // Error-state covariance of [attitude error (3), gyro bias error (3)], upper triangle row by row [rad², rad²/s, rad²/s²]
     double nis{};  // Normalized innovation squared, summed over this step's measurement updates
     std::uint8_t nis_dof{};  // Degrees of freedom of nis (0: no update this step)
+    SystemMode system_mode{};  // System mode
+    AdcsMode adcs_mode{};  // ADCS mode
+    std::array<double, 4> q_ref{};  // Guidance reference attitude, body to ECI, [x y z w]
+    std::array<double, 3> omega_ref{};  // Guidance reference rate, reference axes (body axes once the reference is tracked) [rad/s]
+    double pointing_error{};  // Angle between the estimated attitude and the reference [rad]
+    double star_sun_margin{};  // Predicted Sun angle from the star-tracker boresight minus its keep-out [rad]
+    double star_earth_margin{};  // Predicted Earth-limb angle from the star-tracker boresight minus its keep-out [rad]
+    bool payload_on{};  // Payload powered
+    std::array<bool, UNITS> unit_failed{};  // Unit isolated by FDIR, indexed by Unit
+    std::uint8_t cmd_last_seq{};  // Sequence number of the last command handled
+    CommandStatus cmd_last_status{};  // What happened to it
+    std::uint8_t queue_depth{};  // Commands waiting in the onboard queue
+    std::array<FswEvent, EVENTS> event_kind{};  // Events this step
+    std::array<std::uint8_t, EVENTS> event_arg{};  // Event argument (see FswEvent)
+    std::array<std::uint8_t, EVENTS> event_detail{};  // Event detail (see FswEvent)
 };
 
 inline void pack(const Telemetry& m, std::uint8_t* out) {
@@ -351,6 +672,21 @@ inline void pack(const Telemetry& m, std::uint8_t* out) {
     for (const auto& x : m.cov) wire::put(out, x);
     wire::put(out, m.nis);
     wire::put(out, m.nis_dof);
+    wire::put(out, static_cast<std::uint8_t>(m.system_mode));
+    wire::put(out, static_cast<std::uint8_t>(m.adcs_mode));
+    for (const auto& x : m.q_ref) wire::put(out, x);
+    for (const auto& x : m.omega_ref) wire::put(out, x);
+    wire::put(out, m.pointing_error);
+    wire::put(out, m.star_sun_margin);
+    wire::put(out, m.star_earth_margin);
+    wire::put(out, m.payload_on);
+    for (const auto& x : m.unit_failed) wire::put(out, x);
+    wire::put(out, m.cmd_last_seq);
+    wire::put(out, static_cast<std::uint8_t>(m.cmd_last_status));
+    wire::put(out, m.queue_depth);
+    for (const auto& x : m.event_kind) wire::put(out, static_cast<std::uint8_t>(x));
+    for (const auto& x : m.event_arg) wire::put(out, x);
+    for (const auto& x : m.event_detail) wire::put(out, x);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
@@ -366,6 +702,21 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
     for (auto& x : m.cov) wire::get(in, x);
     wire::get(in, m.nis);
     wire::get(in, m.nis_dof);
+    { std::uint8_t e; wire::get(in, e); m.system_mode = static_cast<SystemMode>(e); }
+    { std::uint8_t e; wire::get(in, e); m.adcs_mode = static_cast<AdcsMode>(e); }
+    for (auto& x : m.q_ref) wire::get(in, x);
+    for (auto& x : m.omega_ref) wire::get(in, x);
+    wire::get(in, m.pointing_error);
+    wire::get(in, m.star_sun_margin);
+    wire::get(in, m.star_earth_margin);
+    wire::get(in, m.payload_on);
+    for (auto& x : m.unit_failed) wire::get(in, x);
+    wire::get(in, m.cmd_last_seq);
+    { std::uint8_t e; wire::get(in, e); m.cmd_last_status = static_cast<CommandStatus>(e); }
+    wire::get(in, m.queue_depth);
+    for (auto& x : m.event_kind) { std::uint8_t e; wire::get(in, e); x = static_cast<FswEvent>(e); }
+    for (auto& x : m.event_arg) wire::get(in, x);
+    for (auto& x : m.event_detail) wire::get(in, x);
     return true;
 }
 
