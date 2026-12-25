@@ -19,7 +19,7 @@ constexpr std::size_t IGRF_NMAX = 13;  // Highest degree of the onboard geomagne
 constexpr std::size_t IGRF_COEFFS = 196;  // (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m
 constexpr std::size_t MAX_RODS = 6;  // Most magnetorquer rods the interface can carry
 constexpr std::size_t ROD_AXES = 18;  // 3 × MAX_RODS: one dipole axis (x y z) per rod
-constexpr std::size_t UNITS = 11;  // Units the flight software tracks the health of: one per value of Unit
+constexpr std::size_t UNITS = 17;  // Units the flight software tracks the health of: one per value of Unit
 constexpr std::size_t EVENTS = 4;  // Event slots in one Telemetry message
 constexpr std::size_t COMMAND_QUEUE = 16;  // Time-tagged commands the flight software can hold
 
@@ -132,6 +132,12 @@ enum class Unit : std::uint8_t {
     WHEEL_4 = 8,  // wheel 4
     WHEEL_5 = 9,  // wheel 5
     WHEEL_6 = 10,  // wheel 6
+    ROD_1 = 11,  // magnetorquer rod 1
+    ROD_2 = 12,  // magnetorquer rod 2
+    ROD_3 = 13,  // magnetorquer rod 3
+    ROD_4 = 14,  // magnetorquer rod 4
+    ROD_5 = 15,  // magnetorquer rod 5
+    ROD_6 = 16,  // magnetorquer rod 6
 };
 
 // Fault-detection monitors
@@ -143,6 +149,8 @@ enum class Monitor : std::uint8_t {
     RATE_LIMIT = 4,  // body rate above the pointing-mode limit
     POINTING_ERROR = 5,  // pointing error above the limit
     LOW_POWER = 6,  // battery below the safe threshold
+    ROD_MISMATCH = 7,  // rod dipole does not follow its command
+    MAG_FIELD_NORM = 8,  // measured field strength disagrees with the onboard model
 };
 
 // Why a mode changed
@@ -170,6 +178,8 @@ enum class FswEvent : std::uint8_t {
     FAULT = 4,  // fault detected: arg = Monitor, detail = Unit
     FAULTS_CLEARED = 5,  // faults cleared by ground command
     PAYLOAD = 6,  // payload power switched: arg = 1 on, 0 off
+    UNIT_RESET = 7,  // unit power-cycled by FDIR: arg = Unit
+    UNIT_RECOVERED = 8,  // unit returned to use after its power cycle: arg = Unit
 };
 
 // Result of loading a flight parameter table
@@ -197,7 +207,7 @@ inline void get(const std::uint8_t*& p, bool& v) { v = *p++ != 0; }
 // The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 struct FswParams {
     static constexpr std::uint16_t kMsgId = 5;
-    static constexpr std::size_t kWireSize = 4646;
+    static constexpr std::size_t kWireSize = 4694;
     double dt{};  // Control period: time between steps [s]
     double epoch_jd{};  // Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
     std::array<double, 9> inertia{};  // Spacecraft inertia, body axes, row by row [kg·m²]
@@ -291,6 +301,12 @@ struct FswParams {
     double fdir_rate_limit{};  // Body-rate limit in wheel pointing modes [rad/s]
     double fdir_pointing_limit{};  // Pointing-error limit in wheel pointing modes [rad]
     double fdir_pointing_time{};  // … exceeded for this long [s]
+    double fdir_rod_tol{};  // Allowed difference between commanded and measured rod dipole [A·m²]
+    double fdir_rod_time{};  // Rod dipole off its command for this long: failed [s]
+    double fdir_mag_norm_tol{};  // Allowed fractional difference between measured and model field strength
+    double fdir_mag_norm_time{};  // Field strength off the model for this long: failed [s]
+    double fdir_star_reset_time{};  // Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up) [s]
+    double fdir_drag_time{};  // Time constant of the wheel-drag filter reported in telemetry [s]
 };
 
 inline void pack(const FswParams& m, std::uint8_t* out) {
@@ -387,6 +403,12 @@ inline void pack(const FswParams& m, std::uint8_t* out) {
     wire::put(out, m.fdir_rate_limit);
     wire::put(out, m.fdir_pointing_limit);
     wire::put(out, m.fdir_pointing_time);
+    wire::put(out, m.fdir_rod_tol);
+    wire::put(out, m.fdir_rod_time);
+    wire::put(out, m.fdir_mag_norm_tol);
+    wire::put(out, m.fdir_mag_norm_time);
+    wire::put(out, m.fdir_star_reset_time);
+    wire::put(out, m.fdir_drag_time);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
@@ -484,6 +506,12 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
     wire::get(in, m.fdir_rate_limit);
     wire::get(in, m.fdir_pointing_limit);
     wire::get(in, m.fdir_pointing_time);
+    wire::get(in, m.fdir_rod_tol);
+    wire::get(in, m.fdir_rod_time);
+    wire::get(in, m.fdir_mag_norm_tol);
+    wire::get(in, m.fdir_mag_norm_time);
+    wire::get(in, m.fdir_star_reset_time);
+    wire::get(in, m.fdir_drag_time);
     return true;
 }
 
@@ -507,7 +535,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswInitResult& m) {
 // Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 struct SensorFrame {
     static constexpr std::uint16_t kMsgId = 1;
-    static constexpr std::size_t kWireSize = 355;
+    static constexpr std::size_t kWireSize = 404;
     double t{};  // Flight-computer time since the epoch [s]
     bool imu_valid{};  // IMU sample usable
     bool imu_fresh{};  // A new IMU sample arrived since the last step
@@ -527,6 +555,8 @@ struct SensorFrame {
     std::array<double, 3> css_s{};  // Unit vector to the Sun from the coarse sun sensors, body axes
     std::uint8_t n_wheels{};  // Wheels fitted; only the first n_wheels entries of wheel_h are meaningful
     std::array<double, MAX_WHEELS> wheel_h{};  // Momentum of each wheel from its tachometer [N·m·s]
+    bool rod_valid{};  // Rod current-sense readings usable
+    std::array<double, MAX_RODS> rod_m_meas{};  // Dipole of each rod along its axis, from its driver's current sense (last step's output) [A·m²]
     double eps_soc{};  // Battery state of charge, 0 to 1, from the power system
     std::array<double, 3> gnss_r{};  // Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) [m]
     std::array<double, 3> gnss_v{};  // Velocity, ECI (true orbit, as gnss_r) [m/s]
@@ -555,6 +585,8 @@ inline void pack(const SensorFrame& m, std::uint8_t* out) {
     for (const auto& x : m.css_s) wire::put(out, x);
     wire::put(out, m.n_wheels);
     for (const auto& x : m.wheel_h) wire::put(out, x);
+    wire::put(out, m.rod_valid);
+    for (const auto& x : m.rod_m_meas) wire::put(out, x);
     wire::put(out, m.eps_soc);
     for (const auto& x : m.gnss_r) wire::put(out, x);
     for (const auto& x : m.gnss_v) wire::put(out, x);
@@ -584,6 +616,8 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, SensorFrame& m) {
     for (auto& x : m.css_s) wire::get(in, x);
     wire::get(in, m.n_wheels);
     for (auto& x : m.wheel_h) wire::get(in, x);
+    wire::get(in, m.rod_valid);
+    for (auto& x : m.rod_m_meas) wire::get(in, x);
     wire::get(in, m.eps_soc);
     for (auto& x : m.gnss_r) wire::get(in, x);
     for (auto& x : m.gnss_v) wire::get(in, x);
@@ -637,12 +671,13 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, GroundCommand& m) {
 // What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits.
 struct ActuatorCommand {
     static constexpr std::uint16_t kMsgId = 3;
-    static constexpr std::size_t kWireSize = 145;
+    static constexpr std::size_t kWireSize = 162;
     std::array<double, 3> dipole{};  // Magnetic dipole requested from the magnetorquers [A·m²]
     std::array<double, 3> wheel_torque{};  // Torque on the bus requested from the reaction wheels [N·m]
     std::array<double, MAX_RODS> rod_dipole{};  // Dipole commanded from each rod along its axis (allocation of `dipole`) [A·m²]
     std::array<double, MAX_WHEELS> wheel_motor_torque{};  // Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) [N·m]
     bool payload_on{};  // Payload power switch
+    std::array<bool, UNITS> unit_power_off{};  // Power switch opened by FDIR, indexed by Unit (star tracker during a reset, isolated rods)
 };
 
 inline void pack(const ActuatorCommand& m, std::uint8_t* out) {
@@ -651,6 +686,7 @@ inline void pack(const ActuatorCommand& m, std::uint8_t* out) {
     for (const auto& x : m.rod_dipole) wire::put(out, x);
     for (const auto& x : m.wheel_motor_torque) wire::put(out, x);
     wire::put(out, m.payload_on);
+    for (const auto& x : m.unit_power_off) wire::put(out, x);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) {
@@ -660,13 +696,14 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) 
     for (auto& x : m.rod_dipole) wire::get(in, x);
     for (auto& x : m.wheel_motor_torque) wire::get(in, x);
     wire::get(in, m.payload_on);
+    for (auto& x : m.unit_power_off) wire::get(in, x);
     return true;
 }
 
 // What the flight software believes, and where each belief came from.
 struct Telemetry {
     static constexpr std::uint16_t kMsgId = 4;
-    static constexpr std::size_t kWireSize = 442;
+    static constexpr std::size_t kWireSize = 496;
     std::array<double, 4> q_est{};  // Estimated attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_est{};  // Estimated body rate [rad/s]
     std::array<double, 3> B_est{};  // Field the controller used, body axes [T]
@@ -689,6 +726,7 @@ struct Telemetry {
     double star_earth_margin{};  // Predicted Earth-limb angle from the star-tracker boresight minus its keep-out [rad]
     bool payload_on{};  // Payload powered
     std::array<bool, UNITS> unit_failed{};  // Unit isolated by FDIR, indexed by Unit
+    std::array<double, MAX_WHEELS> wheel_drag{};  // Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending [N·m]
     std::uint8_t cmd_last_seq{};  // Sequence number of the last command handled
     CommandStatus cmd_last_status{};  // What happened to it
     std::uint8_t queue_depth{};  // Commands waiting in the onboard queue
@@ -720,6 +758,7 @@ inline void pack(const Telemetry& m, std::uint8_t* out) {
     wire::put(out, m.star_earth_margin);
     wire::put(out, m.payload_on);
     for (const auto& x : m.unit_failed) wire::put(out, x);
+    for (const auto& x : m.wheel_drag) wire::put(out, x);
     wire::put(out, m.cmd_last_seq);
     wire::put(out, static_cast<std::uint8_t>(m.cmd_last_status));
     wire::put(out, m.queue_depth);
@@ -752,6 +791,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
     wire::get(in, m.star_earth_margin);
     wire::get(in, m.payload_on);
     for (auto& x : m.unit_failed) wire::get(in, x);
+    for (auto& x : m.wheel_drag) wire::get(in, x);
     wire::get(in, m.cmd_last_seq);
     { std::uint8_t e; wire::get(in, e); m.cmd_last_status = static_cast<CommandStatus>(e); }
     wire::get(in, m.queue_depth);

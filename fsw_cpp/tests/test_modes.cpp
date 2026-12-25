@@ -191,6 +191,108 @@ TEST(Fdir, FrozenMagnetometerTripsAfterTheCount) {
     EXPECT_EQ(trips, 1u);
 }
 
+// Shared set-up for the monitor tests below: an Fdir on the three-wheel table with every
+// monitor's persistence short.  A struct with members initialised in order: act must be
+// ready before fdir.init() reads it.
+struct FdirBench {
+    FswParams p = three_wheels();
+    Actuators act;
+    Fdir fdir;
+    UnitHealth failed{};
+    FdirBench() {
+        p.soc_safe = 0.25;
+        p.fdir_mag_samples = 10;
+        p.fdir_rod_tol = 0.02;
+        p.fdir_rod_time = 3.0;
+        p.fdir_mag_norm_tol = 0.25;
+        p.fdir_mag_norm_time = 3.0;
+        p.fdir_wheel_tol = 1.0;
+        p.fdir_wheel_time = 10.0;
+        p.fdir_drag_time = 10.0;
+        act.init(p);
+        fdir.init(p, act);
+    }
+    SensorFrame frame(int k) const {
+        SensorFrame f;
+        f.imu_valid = true;
+        f.eps_soc = 0.8;
+        f.mag_valid = f.mag_fresh = true;
+        f.mag_B = {1e-5 + 1e-9 * k, 2e-5, -3e-5};   // changes every sample: not frozen
+        return f;
+    }
+};
+
+TEST(Fdir, SaturatedAxisFailsTheFieldStrengthCheck) {
+    FdirBench b;
+    FdirInputs in;
+    in.has_field_norm = true;
+    in.field_norm = 3.74e-5;            // |(1, 2, -3)| × 10 µT: the frame agrees
+    std::size_t trips = 0;
+    for (int k = 0; k < 10; ++k) trips += b.fdir.update(b.frame(k), 1.0, b.failed, in).count;
+    EXPECT_EQ(trips, 0u);
+    for (int k = 10; k < 14; ++k) {
+        SensorFrame f = b.frame(k);
+        f.mag_B[2] = 1e-4;              // z pinned at full scale: |B| ≈ 105 µT
+        const Trips t = b.fdir.update(f, 1.0, b.failed, in);
+        if (t.count) {
+            EXPECT_EQ(t.items[0].monitor, Monitor::MAG_FIELD_NORM);
+            EXPECT_EQ(k, 12);           // the third second off the model
+        }
+        trips += t.count;
+    }
+    EXPECT_EQ(trips, 1u);
+}
+
+TEST(Fdir, StuckRodTripsAfterThePersistence) {
+    FdirBench b;
+    FdirInputs in;
+    in.has_u_prev = true;
+    in.rod_prev = {0.05, -0.1, 0.0};
+    std::size_t trips = 0;
+    for (int k = 0; k < 5; ++k) {
+        SensorFrame f = b.frame(k);
+        f.rod_valid = true;
+        f.rod_m_meas = {0.05, -0.1, 0.2};   // rod 3 stuck on at its limit
+        const Trips t = b.fdir.update(f, 1.0, b.failed, in);
+        if (t.count) {
+            EXPECT_EQ(t.items[0].monitor, Monitor::ROD_MISMATCH);
+            EXPECT_EQ(t.items[0].unit, static_cast<std::uint8_t>(Unit::ROD_3));
+            EXPECT_EQ(k, 2);
+        }
+        trips += t.count;
+    }
+    EXPECT_EQ(trips, 1u);
+}
+
+TEST(Fdir, DragFilterSettlesOnTheMissingTorque) {
+    FdirBench b;
+    FdirInputs in;
+    in.has_u_prev = true;
+    in.u_prev = {1e-3, 1e-3, -1e-3};
+    in.h_prev = {0.01, 0.01, -0.01};
+    // Wheel 1 delivers 2e-5 N·m less than commanded, against its spin; the others all of it.
+    // Wheel 3 spins negative and is commanded negative: the sign makes its drag positive too.
+    SensorFrame f = b.frame(0);
+    f.n_wheels = 3;
+    f.wheel_h = {0.01 + (1e-3 - 2e-5), 0.01 + 1e-3, -0.01 - (1e-3 - 2e-5)};
+    for (int k = 0; k < 100; ++k) b.fdir.update(f, 1.0, b.failed, in);   // 10 time constants
+    EXPECT_NEAR(b.fdir.drag()[0], 2e-5, 1e-9);
+    EXPECT_NEAR(b.fdir.drag()[1], 0.0, 1e-12);
+    EXPECT_NEAR(b.fdir.drag()[2], 2e-5, 1e-9);
+}
+
+TEST(Allocation, IsolatedRodGetsNoCommand) {
+    Actuators act;
+    act.init(three_wheels());
+    RodHealth healthy{};
+    healthy.fill(true);
+    healthy[0] = false;
+    std::array<double, MAX_RODS> d{};
+    rod_dipoles(act, Vec3(0.1, -0.1, 0.0), healthy, d);
+    EXPECT_EQ(d[0], 0.0);
+    EXPECT_EQ(d[1], -0.1);
+}
+
 TEST(ModeTables, SafeAllowsOnlyMagneticModes) {
     for (std::uint8_t m = 0; m <= static_cast<std::uint8_t>(AdcsMode::INERTIAL); ++m) {
         const AdcsMode mode = static_cast<AdcsMode>(m);

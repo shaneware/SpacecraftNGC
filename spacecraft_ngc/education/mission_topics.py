@@ -9,6 +9,7 @@ reads is what the simulation does.  The requirement table is generated from
 mission.py, so it cannot drift from the code.
 """
 
+from ..fsw import messages as _msg
 from ..mission import REFERENCE_MISSION, REQUIREMENTS
 
 
@@ -309,18 +310,18 @@ MISSION_TOPICS = {
                     "hardware.  The flight software (FSW) is the code that would run on the flight "
                     "computer.  They meet only at fixed-size messages, written down in an "
                     "interface control document (spacecraft_ngc/fsw/ICD.md).  Once, at start:\n\n"
-                    "  FswParams (4,646 bytes): the flight parameter table: estimator, filter tuning, "
+                    f"  FswParams ({_msg.FswParams.WIRE_SIZE:,} bytes): the flight parameter table: estimator, filter tuning, "
                     "onboard IGRF coefficients, control law and gains, the hardware layout, and the mode "
                     "manager's thresholds.  The FSW answers with "
-                    "FswInitResult (1 byte): accepted, or the first problem found.\n\n"
+                    f"FswInitResult ({_msg.FswInitResult.WIRE_SIZE} byte): accepted, or the first problem found.\n\n"
                     "Then every step:\n\n"
-                    "  SensorFrame (355 bytes): the latest reading of each sensor, wheel tachometers, "
+                    f"  SensorFrame ({_msg.SensorFrame.WIRE_SIZE} bytes): the latest reading of each sensor, wheel tachometers, "
                     "navigation, battery charge.\n"
-                    "  GroundCommand (78 bytes): receiver lock, at most one uplinked command, and a "
+                    f"  GroundCommand ({_msg.GroundCommand.WIRE_SIZE} bytes): receiver lock, at most one uplinked command, and a "
                     "target attitude for single-law runs.\n"
-                    "  ActuatorCommand (145 bytes): the command for each rod and wheel, the payload "
+                    f"  ActuatorCommand ({_msg.ActuatorCommand.WIRE_SIZE} bytes): the command for each rod and wheel, the payload "
                     "switch.\n"
-                    "  Telemetry (442 bytes): what the FSW believes, where each belief came from, its "
+                    f"  Telemetry ({_msg.Telemetry.WIRE_SIZE} bytes): what the FSW believes, where each belief came from, its "
                     "covariance, the modes, the guidance reference, unit health, command "
                     "acknowledgements and events.\n\n"
                     "The messages are defined once, in messages.toml.  A generator writes the Python "

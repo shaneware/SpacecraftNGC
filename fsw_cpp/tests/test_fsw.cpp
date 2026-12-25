@@ -142,6 +142,12 @@ FswParams mode_params() {
     p.fdir_rate_limit = 2 * kDeg;
     p.fdir_pointing_limit = kPi;
     p.fdir_pointing_time = 30.0;
+    p.fdir_rod_tol = 0.02;
+    p.fdir_rod_time = 10.0;
+    p.fdir_mag_norm_tol = 0.25;
+    p.fdir_mag_norm_time = 30.0;
+    p.fdir_star_reset_time = 10.0;
+    p.fdir_drag_time = 300.0;
     return p;
 }
 
@@ -197,6 +203,9 @@ TEST(Fsw, RefusesBadTables) {
     EXPECT_EQ(fsw.init(p), InitStatus::BAD_MODE);
     p = mode_params();
     p.slew_accel = 0.0;
+    EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
+    p = mode_params();
+    p.fdir_drag_time = 0.0;                      // a filter time constant is a divisor
     EXPECT_EQ(fsw.init(p), InitStatus::BAD_LIMIT);
     p = mode_params();
     p.wp_Ki[4] = std::nan("");                   // a NaN gain would make every torque NaN

@@ -55,11 +55,18 @@ class Battery:
         return self.energy_Wh / self.ps.capacity_Wh
 
     def loads_W(self, n_wheels: int, rod_fraction: float, payload_on: bool, transmitting: bool) -> float:
-        """Total load.  n_wheels: wheels powered (commanded or spinning; safe mode turns idle wheels off).
+        """Total load.  n_wheels: wheels powered (wheel_switches).
         rod_fraction: Σ |dipole_i| / m_max_i over the rods."""
         ps = self.ps
         return (ps.base_W + ps.adcs_W + n_wheels * ps.wheel_W + rod_fraction * ps.rod_W
                 + (ps.payload_W if payload_on else 0.0) + (ps.transmitter_W if transmitting else 0.0))
+
+    @staticmethod
+    def wheel_switches(torque_cmd, h) -> np.ndarray:
+        """Which wheels are switched on: commanded, or still spinning (safe mode switches idle,
+        stopped wheels off).  The EPS reports these switches in housekeeping, so the ground
+        compares the load against the switches as they were, not as an analog suggests."""
+        return (np.asarray(torque_cmd) != 0.0) | (np.abs(h) > 1e-6)
 
     def step(self, array_fraction: float, load_W: float, dt: float) -> float:
         """Integrate over dt seconds; array_fraction = cos(Sun angle on the array), 0 in eclipse.  Returns P_array."""

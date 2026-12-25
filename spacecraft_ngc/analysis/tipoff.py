@@ -108,6 +108,7 @@ def tipoff_campaign(cfg: SimConfig, n_runs: int, max_rate_deg_s: float = 5.0, se
 class TipOffMonteCarlo(Analysis):
     """Separation recovery from dispersed tip-offs: the battery's lowest charge."""
     name = 'Tip-off MC'
+    group = 'Ensembles'
     icon = '🛰'
     done_status = 'Tip-off Monte Carlo complete.'
 

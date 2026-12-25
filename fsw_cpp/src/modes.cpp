@@ -62,6 +62,9 @@ void ModeManager::init(const FswParams& p, const OnboardField& field) {
     payload_on_ = false;
     pointing_error_ = 0.0;
     has_prev_ = false;
+    rod_prev_.fill(0.0);
+    star_off_until_ = star_watch_ = 0.0;
+    star_resetting_ = false;
     imu_ok_ = false;
     entry_pending_ = true;
     start_laws();
@@ -277,6 +280,8 @@ CommandStatus ModeManager::execute(const StoredCommand& c, double t, const Senso
         case Opcode::CLEAR_FAULTS:
             failed_.fill(false);
             fdir_.reset();
+            star_off_until_ = 0.0;
+            star_resetting_ = false;
             event(FswEvent::FAULTS_CLEARED);
             return CommandStatus::EXECUTED;
         case Opcode::NONE: break;
@@ -360,6 +365,13 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
         in.has_u_prev = has_prev_;
         in.u_prev = u_prev_;
         in.h_prev = h_prev_;
+        in.rod_prev = rod_prev_;
+        // The model field is evaluated only when the check will use it: a degree-13 IGRF
+        // is the most expensive call in a step.
+        if (!perfect_ && raw.mag_fresh && raw.mag_valid && !failed_[idx(Unit::MAGNETOMETER)]) {
+            in.has_field_norm = true;
+            in.field_norm = field_->eci(v3(raw.gnss_r), t).norm();
+        }
         const Trips trips = fdir_.update(raw, dt, failed_, in);
         for (std::size_t j = 0; j < trips.count; ++j) {
             const Trip& trip = trips.items[j];
@@ -375,8 +387,29 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
                     break;
                 case Monitor::STAR_NO_SOLUTION:
                     if (adcs_ == AdcsMode::TARGET) set_adcs(AdcsMode::NADIR, Reason::FAULT, k);
+                    // Then a power cycle: a latch-up clears only when power is removed.
+                    star_off_until_ = t + p.fdir_star_reset_time;
+                    star_resetting_ = true;
+                    star_watch_ = 0.0;
+                    event(FswEvent::UNIT_RESET, as_byte(Unit::STAR_TRACKER));
                     break;
-                case Monitor::MAG_FROZEN: break;   // isolation is the whole response
+                // Isolation is the whole response.  No `default:` label, on purpose: with
+                // -Wswitch the compiler then names any Monitor this switch forgets.
+                case Monitor::MAG_FROZEN:
+                case Monitor::MAG_FIELD_NORM:
+                case Monitor::ROD_MISMATCH: break;
+            }
+        }
+        // After the reset: a solution returns the tracker to use; enough predicted-clear
+        // time without one leaves it isolated, as a dead tracker would be.
+        if (star_resetting_ && t >= star_off_until_) {
+            if (raw.star_valid) {
+                failed_[idx(Unit::STAR_TRACKER)] = false;
+                star_resetting_ = false;
+                event(FswEvent::UNIT_RECOVERED, as_byte(Unit::STAR_TRACKER));
+            } else if (star_clear) {
+                star_watch_ += dt;
+                star_resetting_ = star_watch_ < p.fdir_star_time;
             }
         }
     }
@@ -465,7 +498,9 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
 
     // allocation
     store(u.dipole, out.dipole);
-    rod_dipoles(act_, u.dipole, out.rod_dipole);
+    RodHealth rods_ok{};
+    for (std::size_t i = 0; i < act_.n_rods; ++i) rods_ok[i] = !failed_[idx(Unit::ROD_1) + i];
+    rod_dipoles(act_, u.dipole, rods_ok, out.rod_dipole);
     WheelHealth healthy{};
     for (std::size_t i = 0; i < n; ++i) healthy[i] = !failed_[idx(Unit::WHEEL_1) + i];
     out.wheel_motor_torque.fill(0.0);
@@ -485,8 +520,12 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
         wheel_motor_torques(act_, healthy, u.wheel_torque, out.wheel_motor_torque);
     }
     out.payload_on = payload_on_;
+    out.unit_power_off.fill(false);
+    for (std::size_t i = 0; i < act_.n_rods; ++i) out.unit_power_off[idx(Unit::ROD_1) + i] = !rods_ok[i];
+    out.unit_power_off[idx(Unit::STAR_TRACKER)] = t < star_off_until_;
     u_prev_ = out.wheel_motor_torque;
     h_prev_ = h;
+    rod_prev_ = out.rod_dipole;
     has_prev_ = true;
 
     // 11. telemetry (knowledge fields are filled by the caller)
@@ -503,6 +542,8 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     tlm.star_earth_margin = margins.star_earth;
     tlm.payload_on = payload_on_;
     tlm.unit_failed = failed_;
+    tlm.wheel_drag.fill(0.0);
+    for (std::size_t i = 0; i < n; ++i) tlm.wheel_drag[i] = fdir_.drag()[i];
     tlm.cmd_last_seq = cmd_seq_;
     tlm.cmd_last_status = cmd_status_;
     tlm.queue_depth = queue_.size();

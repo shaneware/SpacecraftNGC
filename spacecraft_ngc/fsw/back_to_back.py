@@ -35,11 +35,15 @@ TOLERANCE = 1e-9
 
 _REAL = {'ActuatorCommand': ('dipole', 'wheel_torque', 'rod_dipole', 'wheel_motor_torque'),
          'Telemetry': ('omega_est', 'B_est', 'bias_est', 'cov', 'nis', 'omega_ref', 'pointing_error',
-                       'star_sun_margin', 'star_earth_margin', 'tau_int', 'tau_ff')}
-_EXACT = {'ActuatorCommand': ('payload_on',),
+                       'star_sun_margin', 'star_earth_margin', 'tau_int', 'tau_ff', 'wheel_drag')}
+_EXACT = {'ActuatorCommand': ('payload_on', 'unit_power_off'),
           'Telemetry': ('q_source', 'omega_source', 'B_source', 'has_cov', 'nis_dof', 'system_mode', 'adcs_mode',
                         'payload_on', 'unit_failed', 'cmd_last_seq', 'cmd_last_status', 'queue_depth',
                         'event_kind', 'event_arg', 'event_detail')}
+# Smallest scale a field is judged on.  A healthy wheel's drag is the difference of two
+# nearly equal torques, so its own size (about 1e-19 N·m) is rounding noise; 1 µN·m is 2% of
+# the FDIR wheel tolerance and 100 counts of its telemetry field.
+_FLOOR = {'wheel_drag': 1e-6}
 _ATTITUDES = ('q_est', 'q_ref')     # compared as rotations: q and −q are the same attitude
 _UPPER = np.triu_indices(6)                                  # Telemetry.cov order
 _UPPER_INDEX = {(i, j): k for k, (i, j) in enumerate(zip(*_UPPER))}
@@ -104,7 +108,7 @@ def compare(py_outputs, cpp_outputs) -> Comparison:
             # small block is judged on its own size, not the largest one's.  A covariance
             # element P_ij is judged on σ_i·σ_j instead: an off-diagonal term that should be
             # zero is itself rounding noise, and its own size is no scale.
-            scale = np.abs(a).max(axis=0)
+            scale = np.maximum(np.abs(a).max(axis=0), _FLOOR.get(f, 0.0))
             if f == 'cov':
                 diag = scale[[_UPPER_INDEX[(i, i)] for i in range(6)]]
                 scale = np.array([np.sqrt(diag[i] * diag[j]) for i, j in zip(*_UPPER)])
@@ -257,6 +261,15 @@ def mode_cases():
         ('Modes: star-tracker loss while imaging',
          case(4, 1000.0, imaging[2:3], faults=(fault('star_tracker_loss', start_s=560.0),),
               modes=replace(nominal.modes, fdir_star_time_s=20.0))),
+        ('Modes: stuck rod, then a saturated magnetometer',
+         case(4, 300.0, faults=(fault('rod_stuck', start_s=50.0), fault('mag_saturation', start_s=120.0)))),
+        ('Modes: star-tracker latch-up, reset and recovery',
+         case(4, 200.0, faults=(fault('star_latchup', start_s=40.0),),
+              modes=replace(nominal.modes, fdir_star_time_s=60.0))),
+        ('Modes: wheel drag grows until FDIR trips; a gyro bias jump',
+         case(4, 400.0, faults=(fault('wheel_friction', start_s=20.0, growth_Nm_per_h=2.2e-3),   # trips off-grid
+                                fault('gyro_bias_jump', start_s=100.0)),
+              modes=replace(nominal.modes, fdir_drag_time_s=30.0))),
     ]
 
 

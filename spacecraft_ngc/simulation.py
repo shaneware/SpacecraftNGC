@@ -45,15 +45,20 @@ from .physics.geomagnetic      import field_model
 from .physics.magnetorquer    import MagnetorquerAssembly
 from .physics.reaction_wheel  import WheelAssembly
 from .control.laws      import ControlLaw, BdotDetumble
-from .fsw.messages      import MAX_WHEELS, UNITS, AdcsMode, FswEvent, SensorFrame, Telemetry
+from .fsw.messages      import MAX_WHEELS, UNITS, AdcsMode, FswEvent, SensorFrame, Telemetry, Unit
 from .fsw.modes         import ModeConfig, POINTING_MODES
 from .fsw.runtime       import start_fsw, unpack_covariance
 from .layouts           import Payload
-from .ops.segment       import DirectGround, Downlink
+from .ops.segment       import DirectGround
+from .comms.archive     import Archive
+from .comms.cdh         import Cdh, CdhConfig
 from .physics.power     import PowerSystem
 from .sensors           import Truth, default_sensors
 from .utils.frames      import sun_vector_eci, solar_power_fraction, in_eclipse
 from .utils.quaternions import cross3, quat_normalize, quat_rotate_inv, quat_to_dcm, attitude_error_angle_deg
+from .sensors.base      import Reading
+
+STAR_BOOT_S = 20.0     # star tracker: power-on to first solution (boot, then lost-in-space star matching)
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +102,9 @@ class SimConfig:
     power:     PowerSystem = field(default_factory=PowerSystem)
     payload:   Payload = None
     faults:    tuple = ()          # faults.Fault instances; only enabled ones apply
+
+    # Command and data handling: housekeeping packets, the recorder, the radio link (comms/)
+    cdh:       CdhConfig = field(default_factory=CdhConfig)
 
     # The flight unit and what the ground knows about it
     hardware_seed: int = None      # one physical spacecraft: its fixed sensor errors are the same every run;
@@ -186,12 +194,20 @@ class SimResult:
     star_earth_margin_deg: np.ndarray = field(default_factory=lambda: np.zeros(0))
     payload_on_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
     unit_failed_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, UNITS), dtype=bool))
+    wheel_drag_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))   # FDIR's filtered drag (N·m)
     phase_hist:      np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
     events:   list = field(default_factory=list)   # (t, FswEvent, arg, detail), every step
     ops_log:  list = field(default_factory=list)   # (t, text) from the ground segment
     phases:   list = field(default_factory=list)   # (phase, start, end, completed)
     modes_enabled: bool = False
     modes: ModeConfig = None       # the mode manager's parameters (thresholds for plots); None = direct
+    config: object = None          # the SimConfig flown: what the ground knows of the spacecraft's design
+
+    # Telemetry: what reached the ground (comms/)
+    archive:         object = None     # comms.archive.Archive: every packet received, decoded and dated
+    recorder_hist:   np.ndarray = field(default_factory=lambda: np.zeros(0))   # recorder bytes in use
+    link_margin_db_hist: np.ndarray = field(default_factory=lambda: np.zeros(0))  # NaN out of contact
+    cdh_stats:       dict = field(default_factory=dict)   # on-board counts: recorded, sent, lost, corrupted
 
     settling_time_s: float = None   # first settled time per the control law
     control_dt: float = None
@@ -258,15 +274,16 @@ def run_simulation(cfg: SimConfig,
     primary = {}                                       # first enabled sensor of each kind feeds the frame
     for s, run in zip(sensors, runs):
         primary.setdefault(s.kind, run)
+    cdh = Cdh(cfg, rng.spawn(1)[0])                    # after the sensors: their streams do not change
     if fsw is None:
         fsw = start_fsw(cfg)
     try:
-        return _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state)
+        return _run(cfg, fsw, progress_callback, primary, sensors, runs, state, cdh)
     finally:
         fsw.close()
 
 
-def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
+def _run(cfg, fsw, progress_callback, primary, sensors, runs, state, cdh):
     sc, asm, wheels, fid = cfg.spacecraft, cfg.magnetorquers, cfg.wheels, cfg.fidelity
     I = sc.I.copy()
     I_inv = np.linalg.inv(I)
@@ -278,7 +295,11 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
     battery = cfg.power.start()
     faults = [f.start(cfg) for f in cfg.faults if f.enabled]
     rod_m_max = np.array([rod.m_max for rod in asm.rods])
-    tlm_prev = None
+    n_rods = len(rod_m_max)
+    rod_meas = np.zeros(n_rods)          # each driver's current sense: last step's dipole (A·m²)
+    star_dark_until = 0.0                # star tracker unpowered or booting until this time
+    archive = Archive(cdh.defs, cfg.cdh.tx_latency_s)
+    aos_t, station_prev = 0.0, None
 
     control_dt, per_out = cfg.steps()
     t_ctrl = np.arange(0.0, cfg.duration_s, control_dt)
@@ -342,6 +363,8 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
         for s, run in zip(sensors, runs):
             reading = run.sample(truth)
             if reading is not None:
+                if s.kind == 'star_tracker' and t_now < star_dark_until:
+                    reading = Reading(t_now, {}, valid=False, reason='powered off or booting')
                 for fault in faults:
                     reading = fault.reading(s.kind, reading)
                 log.reading(s.name, reading)
@@ -350,19 +373,31 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
                     fresh.add(s.kind)
         frame = _sensor_frame(truth, primary, latest, fresh, h)
         frame.eps_soc = battery.soc
+        frame.rod_valid = n_rods > 0
+        frame.rod_m_meas[:n_rods] = rod_meas
 
-        # Ground: a station in view gives a downlink of last step's telemetry, and an uplink slot
-        station = next((st.name for st in stations if st.in_view(r, t_now, cfg.epoch_jd)), None)
-        downlink = (Downlink(t_now, station, tlm_prev, battery.soc, r.copy(), v.copy())
-                    if station is not None and tlm_prev is not None else None)
-        command = ground.step(t_now, downlink)
+        # Ground: with a station in view, the operator works from the telemetry received so far
+        site = next((st for st in stations if st.in_view(r, t_now, cfg.epoch_jd)), None)
+        station = site.name if site is not None else None
+        if station is not None and station != station_prev:
+            aos_t = t_now
+        station_prev = station
+        command = ground.step(t_now, archive.downlink(t_now, station, aos_t, r, v))
 
         # 4. Flight software   5. Actuators
         cmd, tlm = fsw.step(frame, command)
         ground.observe(t_now, tlm)
-        tlm_prev = tlm
         log.events(t_now, tlm)
-        per_rod = asm.deliver(cmd.rod_dipole)
+        off = cmd.unit_power_off
+        for fault in faults:
+            fault.power(t_now, off)
+        if off[Unit.STAR_TRACKER]:
+            star_dark_until = t_now + control_dt + STAR_BOOT_S
+        rod_meas = np.clip(cmd.rod_dipole[:n_rods], -rod_m_max, rod_m_max)
+        for fault in faults:
+            rod_meas = fault.rods(t_now, rod_meas)
+        rod_meas = np.where(off[Unit.ROD_1:Unit.ROD_1 + n_rods], 0.0, rod_meas)
+        per_rod = asm.deliver(rod_meas)
         m_held = np.sum(per_rod, axis=0) if per_rod else np.zeros(3)
         rod_dipoles = tuple((rod.position_body, m) for rod, m in zip(asm.rods, per_rod))
         u_held = wheels.deliver(cmd.wheel_motor_torque[:n_wheels], h) if A is not None else u_held
@@ -372,10 +407,16 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
         # Power over the coming step
         fracs = solar_power_fraction(q, t_now, cfg.solar_panel_normals, cfg.epoch_jd) if sunlit else ()
         rod_fraction = sum(float(np.linalg.norm(d)) / m for d, m in zip(per_rod, rod_m_max))
-        wheels_on = int(np.count_nonzero((cmd.wheel_motor_torque[:n_wheels] != 0.0) | (np.abs(h) > 1e-6)))
-        load = battery.loads_W(wheels_on, rod_fraction, bool(cmd.payload_on), station is not None)
+        wheel_on = battery.wheel_switches(cmd.wheel_motor_torque[:n_wheels], h)
+        load = battery.loads_W(int(np.count_nonzero(wheel_on)), rod_fraction, bool(cmd.payload_on), station is not None)
+        load += sum(fault.load_W(t_now) for fault in faults)
         soc = battery.soc
         p_in = battery.step(max(fracs) if fracs else 0.0, load, control_dt)
+
+        # Command and data handling: packets to the recorder and the radio, across the link
+        cdh.sample(t_now, site is not None, tlm, frame, cmd, soc, p_in, load, list(rod_meas), wheel_on)
+        for rx in cdh.transmit(t_now, control_dt, site, r, q):
+            archive.receive(rx.raw, rx.t_rx, rx.range_m)
 
         if k % per_out == 0:
             i = k // per_out
@@ -384,6 +425,7 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
                           -A @ wheels.momentum_rate(u_held, h) if A is not None else np.zeros(3))
             log.knowledge(i, tlm, q, runs)
             log.operations(i, soc, p_in, load, station, tlm, ground.phase)
+            log.recorder[i], log.margin[i] = cdh.recorder.used, cdh.margin_db
             if active:
                 R = quat_to_dcm(q)
                 log.disturbances(i, {key: torque(geom, r, v, R, B_true, s_eci, sunlit)
@@ -408,7 +450,7 @@ def _run(cfg, rng, fsw, progress_callback, primary, sensors, runs, state):
     if progress_callback:
         progress_callback(1.0)
 
-    return log.result(t_out, cfg, control_dt, n_logged, ground)
+    return log.result(t_out, cfg, control_dt, n_logged, ground, archive, cdh)
 
 
 def _sensor_frame(truth: Truth, primary: dict, latest: dict, fresh: set, h: np.ndarray) -> SensorFrame:
@@ -455,7 +497,9 @@ class _Log:
         self.sys_mode, self.adcs_mode = np.zeros(n, dtype=int), np.zeros(n, dtype=int)
         self.q_ref, self.err_est, self.star_sun, self.star_earth = z(4), z(), z(), z()
         self.payload, self.failed = np.zeros(n, dtype=bool), np.zeros((n, UNITS), dtype=bool)
+        self.drag = np.zeros((n, n_wheels))
         self.phase = np.zeros(n, dtype=int)
+        self.recorder, self.margin = z(), z()
         self.event_list = []
         self.q_est, self.omega_est, self.k_err = z(4), z(3), z()
         self.bias_est, self.cov, self.nis = z(3), np.full((n, 6, 6), np.nan), z()
@@ -501,6 +545,7 @@ class _Log:
         self.err_est[i] = np.degrees(tlm.pointing_error)
         self.star_sun[i], self.star_earth[i] = np.degrees(tlm.star_sun_margin), np.degrees(tlm.star_earth_margin)
         self.payload[i], self.failed[i], self.phase[i] = tlm.payload_on, tlm.unit_failed, phase
+        self.drag[i] = tlm.wheel_drag[:self.drag.shape[1]]
 
     def events(self, t, tlm):
         for kind, arg, detail in zip(tlm.event_kind, tlm.event_arg, tlm.event_detail):
@@ -542,7 +587,7 @@ class _Log:
                 self.sensor_hist[key][i] = acc[0] / acc[1]
             acc[0], acc[1] = np.zeros(3), 0
 
-    def result(self, t, cfg, control_dt, n, ground) -> SimResult:
+    def result(self, t, cfg, control_dt, n, ground, archive, cdh) -> SimResult:
         if n < self.n:                                     # stopped early: keep the logged rows
             for name, val in list(vars(self).items()):
                 if isinstance(val, np.ndarray) and val.shape[:1] == (self.n,):
@@ -556,8 +601,10 @@ class _Log:
             system_mode_hist=self.sys_mode, adcs_mode_hist=self.adcs_mode, q_ref_hist=self.q_ref,
             pointing_error_est_deg=self.err_est, star_sun_margin_deg=self.star_sun,
             star_earth_margin_deg=self.star_earth, payload_on_hist=self.payload, unit_failed_hist=self.failed,
+            wheel_drag_hist=self.drag,
             phase_hist=self.phase, events=self.event_list, ops_log=list(ground.log),
             phases=list(getattr(ground, 'phases', [])), modes_enabled=cfg.modes is not None, modes=cfg.modes,
+            config=cfg,
             t=t, r_eci=self.r, v_eci=self.v, q_hist=self.q, omega_hist=self.omega, B_body_hist=self.B,
             m_req_hist=self.m_req, m_cmd_hist=self.m, tau_hist=self.tau,
             wheel_tau_req_hist=self.wt_req, wheel_tau_hist=self.wt, h_wheels_hist=self.h,
@@ -572,4 +619,8 @@ class _Log:
             sensor_hist=self.sensor_hist, unavailable_reasons=self.reasons,
             settling_time_s=None if cfg.modes is not None else cfg.control.settling_time(t, self.omega, self.angle),
             control_dt=control_dt, epoch_jd=cfg.epoch_jd,
+            archive=archive, recorder_hist=self.recorder, link_margin_db_hist=self.margin,
+            cdh_stats={**cdh.stats, 'overwritten': cdh.recorder.overwritten, 'peak_bytes': cdh.recorder.peak,
+                       'backlog_packets': len(cdh.recorder), 'backlog_bytes': cdh.recorder.used,
+                       'capacity_bytes': cdh.recorder.capacity},
         )

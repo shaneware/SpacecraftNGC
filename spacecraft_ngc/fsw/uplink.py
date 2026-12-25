@@ -178,3 +178,6 @@ def _modes(p: FswParams, m):
     p.fdir_star_time, p.fdir_wheel_time, p.fdir_wheel_tol = m.fdir_star_time_s, m.fdir_wheel_time_s, m.fdir_wheel_tol_Nm
     p.fdir_rate_limit, p.fdir_pointing_limit = rad(m.fdir_rate_limit_deg_s), rad(m.fdir_pointing_limit_deg)
     p.fdir_pointing_time = m.fdir_pointing_time_s
+    p.fdir_rod_tol, p.fdir_rod_time = m.fdir_rod_tol_Am2, m.fdir_rod_time_s
+    p.fdir_mag_norm_tol, p.fdir_mag_norm_time = m.fdir_mag_norm_tol, m.fdir_mag_norm_time_s
+    p.fdir_star_reset_time, p.fdir_drag_time = m.fdir_star_reset_s, m.fdir_drag_time_s

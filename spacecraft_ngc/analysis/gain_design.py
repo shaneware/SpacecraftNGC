@@ -197,6 +197,7 @@ def design_gains(cfg: SimConfig, wn=None, zeta=(0.5, 0.7, 0.9), ratio=None, off_
 class GainDesignAnalysis(Analysis):
     """Search PID bandwidth and damping for the best pointing accuracy while imaging."""
     name = 'Gain Design'
+    group = 'Design'
     icon = '🎯'
     done_status = 'Gain design complete.'
 

@@ -538,6 +538,14 @@ from .design_quizzes import DESIGN_QUIZZES  # noqa: E402
 
 QUIZZES.update(DESIGN_QUIZZES)
 
+from .telemetry_quizzes import TELEMETRY_QUIZZES  # noqa: E402
+
+QUIZZES.update(TELEMETRY_QUIZZES)
+
+from .anomaly_quizzes import ANOMALY_QUIZZES  # noqa: E402
+
+QUIZZES.update(ANOMALY_QUIZZES)
+
 
 def get_quiz_for_topic(topic_key: str) -> list[dict]:
     """Return list of quiz question dicts for the given topic."""

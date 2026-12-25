@@ -369,6 +369,7 @@ def budget(cfg: SimConfig, r: SimResult, site=None) -> Budget:
 class PointingBudgetAnalysis(Analysis):
     """Fly one imaging strip and build its pointing and geolocation budget."""
     name = 'Pointing Budget'
+    group = 'Design'
     icon = '⊕'
     done_status = 'Pointing budget complete.'
 

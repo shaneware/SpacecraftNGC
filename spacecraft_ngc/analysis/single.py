@@ -9,6 +9,7 @@ from .base import Analysis, AnalysisResult, Progress
 @dataclass(frozen=True)
 class SingleRun(Analysis):
     name = 'Run Simulation'
+    group = 'Ensembles'
     icon = '▶'
     done_status = 'Simulation complete.'
 

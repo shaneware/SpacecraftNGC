@@ -613,6 +613,84 @@ def check_cpp_back_to_back() -> CheckResult:
                        (f'; failed: {", ".join(failed)}' if failed else '; sources and counts identical'))
 
 
+# --------------------------------------------------------------------------- telemetry checks
+
+@lru_cache(maxsize=1)
+def _data_budget():
+    from .analysis.data_budget import data_budget
+    return data_budget(flight_config())
+
+
+@lru_cache(maxsize=1)
+def _operations_run():
+    """Phases 2–5 under MissionOperations: every contact through the C&DH and the link."""
+    from .ops.phases import mission_config
+    return _run(mission_config(flight_config(), 2, 5), seed=1)
+
+
+def check_housekeeping_delivery() -> CheckResult:
+    """MIS-006: the data budget's worst wait, and what a flown run delivered."""
+    b, r = _data_budget(), _operations_run()
+    s, tot = r.cdh_stats, r.archive.totals()
+    left = s['recorded'] - s['backlog_packets']          # sent down; the rest is still on board
+    delivered = tot['playback'] / left
+    ok = (b.max_latency_s <= 86400.0 and not b.overwritten_bytes and not s['overwritten'] and delivered >= 0.99)
+    return CheckResult(ok, f'{delivered:.2%} delivered; worst wait {b.max_latency_s / 3600:.1f} h',
+                       f'Data budget over 2 days of contacts at nadir: {b.summary()}.  Flown phases 2–5 '
+                       f'({r.t[-1] / 3600:.1f} h): {tot["playback"]:,} of {left:,} recorded packets played back '
+                       f'intact, {s["backlog_packets"]} still on board at the end, none overwritten.')
+
+
+def check_mission_lifetime() -> CheckResult:
+    """MIS-005: wear and orbit decay over 3 years, from three orbits of routine operations."""
+    from .analysis.lifetime import LifetimeAnalysis
+    w = LifetimeAnalysis().run(reference_config(), lambda f, s: None).lifetime
+    items = '; '.join(f'{name} {"✓" if ok else "✗"} {measured}' for name, ok, measured in w.checks())
+    return CheckResult(w.passed, f'{w.alt_end_km:.0f} km after {w.years:g} y; battery {w.battery_life_used:.0%} '
+                                 f'of cycle life',
+                       f'{items}.  Orbit decay through the solar cycle from {w.epoch_year:.1f}: re-entry after '
+                       f'{w.life_cycle_years:.1f} y.  The margin is the launch date: starting at solar maximum it '
+                       f'would re-enter after {w.life_max_years:.1f} y.  Nadir pointing leads with the largest face '
+                       f'({w.area_m2:.3f} m²); the smallest face forward ({w.min_area_m2:.3f} m²) gives '
+                       f'{w.life_low_drag_years:.1f} y.')
+
+
+def check_recorder_sizing() -> CheckResult:
+    """CDH-001: recorder capacity against the largest backlog over two days."""
+    b = _data_budget()
+    peak, margin = b.peak_backlog_bytes, b.recorder_margin
+    return CheckResult(margin >= 2.0, f'{margin:.1f}× the largest backlog',
+                       f'{b.capacity_bytes / 1024:.0f} KiB recorder; largest backlog {peak / 1024:.0f} KiB.  Sizing '
+                       f'from the longest gap ({b.longest_gap_s / 3600:.1f} h, {b.gap_bytes / 1024:.0f} KiB) would '
+                       f'give half that: low passes add to the backlog without playing it back.')
+
+
+def check_link_margin() -> CheckResult:
+    """CDH-002: lowest link margin above the playback elevation, nadir pointing."""
+    b = _data_budget()
+    used = [c for c in b.contacts if c.playback_s > 0]
+    return CheckResult(b.min_margin_db >= 3.0, f'{b.min_margin_db:.1f} dB lowest',
+                       f'{len(used)} of {len(b.contacts)} contacts in 2 days rise above '
+                       f'{b.playback_min_elevation_deg:.0f}°; the margin is lowest near 10° (range '
+                       f'1,700 km), and is set mainly by range, then by the antenna gain toward the station.')
+
+
+def check_telemetry_timing() -> CheckResult:
+    """CDH-003: correlated time tags against the true time, over every packet of a flown run."""
+    from .comms.clock import OnboardClock
+    r = _operations_run()
+    a = r.archive
+    obt = np.array([row[0] for rows in a.rows.values() for row in rows])
+    err = a.to_time(obt) - OnboardClock(flight_config().cdh.clock_drift_ppm).time(obt)
+    worst = _three_sigma(err)
+    passes = sum(1 for _, text in r.ops_log if text.startswith('AOS'))
+    return CheckResult(worst <= 0.05, f'{worst * 1000:.2f} ms (3σ)',
+                       f'{len(obt):,} packets; drift fitted {a.correlation.drift_ppm:.2f} ppm (true 20) from '
+                       f'{len(a.correlation.obt):,} real-time packets over {passes} passes.  Each pair is off by '
+                       f'{a.correlation.residual_s * 1000:.1f} ms (1σ, the time-stamp-to-transmit delay), but the '
+                       f'fitted line averages them all.')
+
+
 CHECKS: dict[str, Callable[[], CheckResult]] = {
     'detumble': check_detumble,
     'pointing_hold': check_pointing_hold,
@@ -638,6 +716,11 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'smear': check_smear,
     'calibration_upload': check_calibration_upload,
     'tipoff_battery': check_tipoff_battery,
+    'housekeeping_delivery': check_housekeeping_delivery,
+    'mission_lifetime': check_mission_lifetime,
+    'recorder_sizing': check_recorder_sizing,
+    'link_margin': check_link_margin,
+    'telemetry_timing': check_telemetry_timing,
 }
 FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse', 'loop_margins')
 

@@ -25,7 +25,7 @@ IGRF_NMAX = { value = 13, doc = "Highest degree of the onboard geomagnetic model
 IGRF_COEFFS = { value = 196, doc = "(IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m" }
 MAX_RODS = { value = 6, doc = "Most magnetorquer rods the interface can carry" }
 ROD_AXES = { value = 18, doc = "3 × MAX_RODS: one dipole axis (x y z) per rod" }
-UNITS = { value = 11, doc = "Units the flight software tracks the health of: one per value of Unit" }
+UNITS = { value = 17, doc = "Units the flight software tracks the health of: one per value of Unit" }
 EVENTS = { value = 4, doc = "Event slots in one Telemetry message" }
 COMMAND_QUEUE = { value = 16, doc = "Time-tagged commands the flight software can hold" }
 
@@ -148,6 +148,12 @@ values = [
   ["WHEEL_4", "wheel 4"],
   ["WHEEL_5", "wheel 5"],
   ["WHEEL_6", "wheel 6"],
+  ["ROD_1", "magnetorquer rod 1"],
+  ["ROD_2", "magnetorquer rod 2"],
+  ["ROD_3", "magnetorquer rod 3"],
+  ["ROD_4", "magnetorquer rod 4"],
+  ["ROD_5", "magnetorquer rod 5"],
+  ["ROD_6", "magnetorquer rod 6"],
 ]
 
 [enums.Monitor]
@@ -160,6 +166,8 @@ values = [
   ["RATE_LIMIT", "body rate above the pointing-mode limit"],
   ["POINTING_ERROR", "pointing error above the limit"],
   ["LOW_POWER", "battery below the safe threshold"],
+  ["ROD_MISMATCH", "rod dipole does not follow its command"],
+  ["MAG_FIELD_NORM", "measured field strength disagrees with the onboard model"],
 ]
 
 [enums.Reason]
@@ -189,6 +197,8 @@ values = [
   ["FAULT", "fault detected: arg = Monitor, detail = Unit"],
   ["FAULTS_CLEARED", "faults cleared by ground command"],
   ["PAYLOAD", "payload power switched: arg = 1 on, 0 off"],
+  ["UNIT_RESET", "unit power-cycled by FDIR: arg = Unit"],
+  ["UNIT_RECOVERED", "unit returned to use after its power cycle: arg = Unit"],
 ]
 
 [enums.InitStatus]
@@ -303,6 +313,12 @@ fields = [
   { name = "fdir_rate_limit", type = "f64", unit = "rad/s", doc = "Body-rate limit in wheel pointing modes" },
   { name = "fdir_pointing_limit", type = "f64", unit = "rad", doc = "Pointing-error limit in wheel pointing modes" },
   { name = "fdir_pointing_time", type = "f64", unit = "s", doc = "… exceeded for this long" },
+  { name = "fdir_rod_tol", type = "f64", unit = "A·m²", doc = "Allowed difference between commanded and measured rod dipole" },
+  { name = "fdir_rod_time", type = "f64", unit = "s", doc = "Rod dipole off its command for this long: failed" },
+  { name = "fdir_mag_norm_tol", type = "f64", unit = "-", doc = "Allowed fractional difference between measured and model field strength" },
+  { name = "fdir_mag_norm_time", type = "f64", unit = "s", doc = "Field strength off the model for this long: failed" },
+  { name = "fdir_star_reset_time", type = "f64", unit = "s", doc = "Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up)" },
+  { name = "fdir_drag_time", type = "f64", unit = "s", doc = "Time constant of the wheel-drag filter reported in telemetry" },
 ]
 
 [[message]]
@@ -337,6 +353,8 @@ fields = [
   { name = "css_s", type = "f64", count = 3, unit = "-", doc = "Unit vector to the Sun from the coarse sun sensors, body axes" },
   { name = "n_wheels", type = "u8", unit = "-", doc = "Wheels fitted; only the first n_wheels entries of wheel_h are meaningful" },
   { name = "wheel_h", type = "f64", count = "MAX_WHEELS", unit = "N·m·s", doc = "Momentum of each wheel from its tachometer" },
+  { name = "rod_valid", type = "bool", doc = "Rod current-sense readings usable" },
+  { name = "rod_m_meas", type = "f64", count = "MAX_RODS", unit = "A·m²", doc = "Dipole of each rod along its axis, from its driver's current sense (last step's output)" },
   { name = "eps_soc", type = "f64", unit = "-", doc = "Battery state of charge, 0 to 1, from the power system" },
   { name = "gnss_r", type = "f64", count = 3, unit = "m", doc = "Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here)" },
   { name = "gnss_v", type = "f64", count = 3, unit = "m/s", doc = "Velocity, ECI (true orbit, as gnss_r)" },
@@ -371,6 +389,7 @@ fields = [
   { name = "rod_dipole", type = "f64", count = "MAX_RODS", unit = "A·m²", doc = "Dipole commanded from each rod along its axis (allocation of `dipole`)" },
   { name = "wheel_motor_torque", type = "f64", count = "MAX_WHEELS", unit = "N·m", doc = "Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`)" },
   { name = "payload_on", type = "bool", doc = "Payload power switch" },
+  { name = "unit_power_off", type = "bool", count = "UNITS", doc = "Power switch opened by FDIR, indexed by Unit (star tracker during a reset, isolated rods)" },
 ]
 
 [[message]]
@@ -400,6 +419,7 @@ fields = [
   { name = "star_earth_margin", type = "f64", unit = "rad", doc = "Predicted Earth-limb angle from the star-tracker boresight minus its keep-out" },
   { name = "payload_on", type = "bool", doc = "Payload powered" },
   { name = "unit_failed", type = "bool", count = "UNITS", doc = "Unit isolated by FDIR, indexed by Unit" },
+  { name = "wheel_drag", type = "f64", count = "MAX_WHEELS", unit = "N·m", doc = "Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending" },
   { name = "cmd_last_seq", type = "u8", unit = "-", doc = "Sequence number of the last command handled" },
   { name = "cmd_last_status", type = "CommandStatus", doc = "What happened to it" },
   { name = "queue_depth", type = "u8", unit = "-", doc = "Commands waiting in the onboard queue" },

@@ -2,9 +2,12 @@
 Ground segments: who sends commands to the spacecraft, and when.
 
 The simulation asks the ground segment for one GroundCommand per step.  A ground
-segment sees the spacecraft only during a station contact: then it receives telemetry
-(the downlink) and may send one command (the uplink).  Out of contact it can do nothing;
-the spacecraft runs on its own and on the time-tagged commands it already holds.
+segment sees the spacecraft only during a station contact, and only through the telemetry
+that has reached the ground (comms/archive.py): the latest real-time status and the events
+received since the last look.  Contact starts when the first real-time status of the pass
+arrives (AOS: acquisition of signal), not when the station rises.  In contact the operator
+may send one command per step (the uplink).  Out of contact it can do nothing; the
+spacecraft runs on its own and on the time-tagged commands it already holds.
 
     DirectGround         no operations: hold a fixed attitude (q_desired).  Direct runs.
     ScriptedGround       a fixed list of commands, each sent at the first contact after
@@ -18,19 +21,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..comms.archive import Downlink
 from ..fsw.messages import AdcsMode, CommandStatus, FswEvent, GroundCommand, Opcode, SystemMode, Telemetry
 from .ground import GROUND_STATIONS
-
-
-@dataclass(frozen=True)
-class Downlink:
-    """What the ground receives in contact: flight-software telemetry, housekeeping, orbit."""
-    t: float
-    station: str
-    tlm: Telemetry
-    soc: float                   # power-system housekeeping
-    r: np.ndarray                # orbit determination (here, the true state)
-    v: np.ndarray
 
 
 def ground_command(seq: int, opcode: Opcode, exec_time: float = 0.0, system_mode=SystemMode.SAFE,
@@ -102,10 +95,11 @@ class GroundRun:
         return out
 
     def _acknowledgements(self, d: Downlink):
-        tlm = d.tlm
-        for kind, arg, detail in zip(tlm.event_kind, tlm.event_arg, tlm.event_detail):
-            if kind == FswEvent.COMMAND:
-                self.log.append((d.t, f'ack #{arg}: {CommandStatus(detail).name}'))
+        """Command acknowledgements among the events received: in real time, or played back from
+        the recorder for commands that ran out of contact."""
+        for e in d.events:
+            if e.kind == FswEvent.COMMAND:
+                self.log.append((d.t, f'ack #{e.arg}: {CommandStatus(e.detail).name}'))
 
 
 @dataclass(frozen=True)

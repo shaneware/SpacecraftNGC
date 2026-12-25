@@ -26,7 +26,7 @@ ActuatorCommand then Telemetry.
 | `IGRF_COEFFS` | 196 | (IGRF_NMAX + 1)²: one slot per (n, m), index n·(IGRF_NMAX + 1) + m |
 | `MAX_RODS` | 6 | Most magnetorquer rods the interface can carry |
 | `ROD_AXES` | 18 | 3 × MAX_RODS: one dipole axis (x y z) per rod |
-| `UNITS` | 11 | Units the flight software tracks the health of: one per value of Unit |
+| `UNITS` | 17 | Units the flight software tracks the health of: one per value of Unit |
 | `EVENTS` | 4 | Event slots in one Telemetry message |
 | `COMMAND_QUEUE` | 16 | Time-tagged commands the flight software can hold |
 
@@ -170,6 +170,12 @@ Sensors and actuators whose health the flight software tracks; index into Teleme
 | 8 | `WHEEL_4` | wheel 4 |
 | 9 | `WHEEL_5` | wheel 5 |
 | 10 | `WHEEL_6` | wheel 6 |
+| 11 | `ROD_1` | magnetorquer rod 1 |
+| 12 | `ROD_2` | magnetorquer rod 2 |
+| 13 | `ROD_3` | magnetorquer rod 3 |
+| 14 | `ROD_4` | magnetorquer rod 4 |
+| 15 | `ROD_5` | magnetorquer rod 5 |
+| 16 | `ROD_6` | magnetorquer rod 6 |
 
 ## Enum `Monitor`
 
@@ -184,6 +190,8 @@ Fault-detection monitors.
 | 4 | `RATE_LIMIT` | body rate above the pointing-mode limit |
 | 5 | `POINTING_ERROR` | pointing error above the limit |
 | 6 | `LOW_POWER` | battery below the safe threshold |
+| 7 | `ROD_MISMATCH` | rod dipole does not follow its command |
+| 8 | `MAG_FIELD_NORM` | measured field strength disagrees with the onboard model |
 
 ## Enum `Reason`
 
@@ -217,6 +225,8 @@ Events reported in Telemetry: kind, then arg and detail as noted.
 | 4 | `FAULT` | fault detected: arg = Monitor, detail = Unit |
 | 5 | `FAULTS_CLEARED` | faults cleared by ground command |
 | 6 | `PAYLOAD` | payload power switched: arg = 1 on, 0 off |
+| 7 | `UNIT_RESET` | unit power-cycled by FDIR: arg = Unit |
+| 8 | `UNIT_RECOVERED` | unit returned to use after its power cycle: arg = Unit |
 
 ## Enum `InitStatus`
 
@@ -234,7 +244,7 @@ Result of loading a flight parameter table.
 | 7 | `BAD_MODE` | the initial ADCS mode is not allowed in the initial system mode |
 | 8 | `BAD_CALIBRATION` | a sensor correction is not finite, or would make a sensor singular |
 
-## `FswParams` (id 5, 4646 bytes)
+## `FswParams` (id 5, 4694 bytes)
 
 The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 
@@ -333,6 +343,12 @@ The flight parameter table, sent once before the first step.  The flight softwar
 | 4622 | `fdir_rate_limit` | f64 | rad/s | Body-rate limit in wheel pointing modes |
 | 4630 | `fdir_pointing_limit` | f64 | rad | Pointing-error limit in wheel pointing modes |
 | 4638 | `fdir_pointing_time` | f64 | s | … exceeded for this long |
+| 4646 | `fdir_rod_tol` | f64 | A·m² | Allowed difference between commanded and measured rod dipole |
+| 4654 | `fdir_rod_time` | f64 | s | Rod dipole off its command for this long: failed |
+| 4662 | `fdir_mag_norm_tol` | f64 | - | Allowed fractional difference between measured and model field strength |
+| 4670 | `fdir_mag_norm_time` | f64 | s | Field strength off the model for this long: failed |
+| 4678 | `fdir_star_reset_time` | f64 | s | Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up) |
+| 4686 | `fdir_drag_time` | f64 | s | Time constant of the wheel-drag filter reported in telemetry |
 
 ## `FswInitResult` (id 6, 1 bytes)
 
@@ -342,7 +358,7 @@ The flight software's answer to FswParams: whether it accepted the table.
 |---|---|---|---|---|
 | 0 | `status` | InitStatus | - | OK, or the first problem found in the table |
 
-## `SensorFrame` (id 1, 355 bytes)
+## `SensorFrame` (id 1, 404 bytes)
 
 Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 
@@ -367,12 +383,14 @@ Everything the flight computer reads in one step: the latest sample from each se
 | 146 | `css_s` | f64[3] | - | Unit vector to the Sun from the coarse sun sensors, body axes |
 | 170 | `n_wheels` | u8 | - | Wheels fitted; only the first n_wheels entries of wheel_h are meaningful |
 | 171 | `wheel_h` | f64[MAX_WHEELS] | N·m·s | Momentum of each wheel from its tachometer |
-| 219 | `eps_soc` | f64 | - | Battery state of charge, 0 to 1, from the power system |
-| 227 | `gnss_r` | f64[3] | m | Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) |
-| 251 | `gnss_v` | f64[3] | m/s | Velocity, ECI (true orbit, as gnss_r) |
-| 275 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
-| 307 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
-| 331 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
+| 219 | `rod_valid` | bool | - | Rod current-sense readings usable |
+| 220 | `rod_m_meas` | f64[MAX_RODS] | A·m² | Dipole of each rod along its axis, from its driver's current sense (last step's output) |
+| 268 | `eps_soc` | f64 | - | Battery state of charge, 0 to 1, from the power system |
+| 276 | `gnss_r` | f64[3] | m | Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) |
+| 300 | `gnss_v` | f64[3] | m/s | Velocity, ECI (true orbit, as gnss_r) |
+| 324 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
+| 356 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
+| 380 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
 
 ## `GroundCommand` (id 2, 78 bytes)
 
@@ -390,7 +408,7 @@ The uplink: the radio's contact state, and at most one command per step.  In dir
 | 45 | `adcs_mode` | AdcsMode | - | SET_ADCS_MODE argument |
 | 46 | `arg` | f64[4] | per opcode | Arguments, see Opcode |
 
-## `ActuatorCommand` (id 3, 145 bytes)
+## `ActuatorCommand` (id 3, 162 bytes)
 
 What the flight software asks of the actuators this step: the body-axis requests of the control law, and their allocation to each rod and wheel.  Hardware models apply only their physical limits.
 
@@ -401,8 +419,9 @@ What the flight software asks of the actuators this step: the body-axis requests
 | 48 | `rod_dipole` | f64[MAX_RODS] | A·m² | Dipole commanded from each rod along its axis (allocation of `dipole`) |
 | 96 | `wheel_motor_torque` | f64[MAX_WHEELS] | N·m | Motor torque commanded on each wheel's rotor; the bus feels the opposite (allocation of `wheel_torque`) |
 | 144 | `payload_on` | bool | - | Payload power switch |
+| 145 | `unit_power_off` | bool[UNITS] | - | Power switch opened by FDIR, indexed by Unit (star tracker during a reset, isolated rods) |
 
-## `Telemetry` (id 4, 442 bytes)
+## `Telemetry` (id 4, 496 bytes)
 
 What the flight software believes, and where each belief came from.
 
@@ -430,9 +449,10 @@ What the flight software believes, and where each belief came from.
 | 407 | `star_earth_margin` | f64 | rad | Predicted Earth-limb angle from the star-tracker boresight minus its keep-out |
 | 415 | `payload_on` | bool | - | Payload powered |
 | 416 | `unit_failed` | bool[UNITS] | - | Unit isolated by FDIR, indexed by Unit |
-| 427 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
-| 428 | `cmd_last_status` | CommandStatus | - | What happened to it |
-| 429 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
-| 430 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
-| 434 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
-| 438 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |
+| 433 | `wheel_drag` | f64[MAX_WHEELS] | N·m | Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending |
+| 481 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
+| 482 | `cmd_last_status` | CommandStatus | - | What happened to it |
+| 483 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
+| 484 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
+| 488 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
+| 492 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |

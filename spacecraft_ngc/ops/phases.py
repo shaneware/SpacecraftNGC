@@ -10,10 +10,13 @@ Mission phases: early operations to routine imaging, as a sequence a run can cov
 A run covers phases first..last.  Starting after phase 1 places the spacecraft in that
 phase's start state (attitude, rate, modes), as if the earlier phases had gone to plan.
 The run stops when the last phase completes, or when a phase overruns its time cap: an
-overrun is a result in itself (the phase did not go to plan).
+overrun is a result in itself (the phase did not go to plan).  With `routine` set, the
+team carries on after the last phase instead (routine imaging) until the run's duration
+ends: the anomaly drills fly that.
 
 Phase progress is judged from the flight software's telemetry at every step: the
-simulation's bookkeeping.  The operator acts only on what reaches the ground in contact.
+simulation's bookkeeping.  The operator acts only on what reaches the ground in contact:
+the received status and events (comms/archive.py), with a power reading from this pass.
 
     mission_config(cfg, first, last) -> the SimConfig for those phases
 """
@@ -71,6 +74,7 @@ class MissionOperations:
     imaging_duration_s: float = param(60.0, 'Imaging window (s)')
     plan_horizon_s: float = param(3 * 3600.0, 'Planning horizon (s)')
     windows_per_contact: int = param(2, 'Windows uplinked per contact')
+    routine: bool = param(False, 'Carry on with routine operations after the last phase')
 
     def start(self, cfg) -> GroundRun:
         return _OperationsRun(cfg, self)
@@ -94,11 +98,12 @@ class _OperationsRun(GroundRun):
         self.calibration_seen = False
         self.acted_contact: dict = {}                  # action -> contact number it was last sent in
         self.planned: list = []          # windows already uplinked
+        self.routine = False             # the last phase is complete and the team carries on
         self.log.append((0.0, f'phase {self.phase}: {PHASE_BY_NUMBER[self.phase].name}'))
 
     # ---- bookkeeping: every step, from on-board telemetry
     def observe(self, t, tlm):
-        if self.done:
+        if self.done or self.routine:
             return
         p = self.phase
         if tlm.adcs_mode == M.CALIBRATION:
@@ -120,7 +125,11 @@ class _OperationsRun(GroundRun):
             self.phases.append((p, self.phase_start, t, True))
             self.log.append((t, f'phase {p} complete: {PHASE_BY_NUMBER[p].goal}'))
             if p >= self.ops.last:
-                self.done = True
+                if self.ops.routine:
+                    self.routine = True
+                    self.log.append((t, 'routine operations'))
+                else:
+                    self.done = True
                 return
             self.phase, self.phase_start = p + 1, t
             self.log.append((t, f'phase {self.phase}: {PHASE_BY_NUMBER[self.phase].name}'))
@@ -138,42 +147,42 @@ class _OperationsRun(GroundRun):
         return True
 
     def operate(self, d):
-        tlm, ops, p = d.tlm, self.ops, self.phase
-        healthy = not any(tlm.unit_failed)
-        if p >= 2 and tlm.system_mode == S.SAFE:
+        st, ops, p = d.status, self.ops, self.phase
+        healthy = not any(st.unit_failed)
+        if p >= 2 and st.system_mode == S.SAFE:
             # Commissioning (phase 2) and anomaly recovery (later phases) are the same procedure:
             # in a stable sun-safe spin, with charge to spare, command the phase's system mode.
             target = S.COMMISSIONING if p <= 3 else S.NOMINAL
             # The team knows the hardware: without the gyro, or with too few healthy wheels for
             # three-axis control, the flight software refuses wheel modes, so recovery waits for
             # a new plan.
-            wheel_ok = ~np.asarray(tlm.unit_failed[Unit.WHEEL_1:Unit.WHEEL_1 + self.wheel_axes.shape[1]], bool)
-            lost = ('the gyro is isolated' if tlm.unit_failed[Unit.IMU] else
+            wheel_ok = ~np.asarray(st.unit_failed[Unit.WHEEL_1:Unit.WHEEL_1 + self.wheel_axes.shape[1]], bool)
+            lost = ('the gyro is isolated' if st.unit_failed[Unit.IMU] else
                     'the healthy wheels cannot control three axes'
                     if not allocation.wheels_span(self.wheel_axes, wheel_ok.astype(float)) else None)
             if lost:
                 if self._once('hold'):
                     self.log.append((d.t, f'recovery held: {lost}; staying in sun-safe'))
                 return
-            if tlm.adcs_mode == M.SUN_SAFE and d.soc >= ops.commission_soc and self._once('recover'):
+            if st.adcs_mode == M.SUN_SAFE and st.soc >= ops.commission_soc and self._once('recover'):
                 why = 'commissioning' if p == 2 else 'recovery from safe mode'
                 if not healthy:
-                    failed = ', '.join(Unit(i).name for i, f in enumerate(tlm.unit_failed) if f)
+                    failed = ', '.join(Unit(i).name for i, f in enumerate(st.unit_failed) if f)
                     why += f' (isolated units: {failed})'
                 self.send(Opcode.SET_SYSTEM_MODE, d.t, why, system_mode=target)
             return
-        if p == 3 and tlm.system_mode == S.COMMISSIONING:
-            if not self.calibrated and tlm.adcs_mode != M.CALIBRATION and self._once('calibrate'):
+        if p == 3 and st.system_mode == S.COMMISSIONING:
+            if not self.calibrated and st.adcs_mode != M.CALIBRATION and self._once('calibrate'):
                 self.send(Opcode.START_CALIBRATION, d.t, 'gyro bias calibration', arg=(ops.calibration_s, 0, 0, 0))
             elif self.calibrated and self._once('nominal'):
                 self.send(Opcode.SET_SYSTEM_MODE, d.t, 'commissioning complete', system_mode=S.NOMINAL)
             return
-        if p == 5 and tlm.system_mode == S.NOMINAL and self._once('plan'):
+        if p == 5 and st.system_mode == S.NOMINAL and self._once('plan'):
             self._plan(d)
 
     def _plan(self, d):
         ops, prm = self.ops, self.params
-        if not self.layout.has_star or d.tlm.unit_failed[Unit.STAR_TRACKER]:
+        if not self.layout.has_star or d.status.unit_failed[Unit.STAR_TRACKER]:
             self.log.append((d.t, 'no imaging: star tracker unavailable'))
             return
         windows = find_windows(d.r, d.v, d.t, ops.plan_horizon_s, ops.targets, self.cfg.epoch_jd, self.layout,
