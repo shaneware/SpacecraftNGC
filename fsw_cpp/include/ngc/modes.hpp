@@ -114,6 +114,12 @@ private:
     double pointing_error_{0.0};
     bool has_prev_{false};
     std::array<double, MAX_WHEELS> u_prev_{}, h_prev_{};
+    std::array<double, MAX_RODS> rod_prev_{};
+    // Star-tracker reset (a latch-up clears only when power is removed): power off until
+    // star_off_until_, then watch for a solution while the geometry is predicted clear.
+    double star_off_until_{0.0};
+    bool star_resetting_{false};
+    double star_watch_{0.0};
     bool imu_ok_{false};
     bool entry_pending_{true};
 };

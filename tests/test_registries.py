@@ -36,10 +36,19 @@ class Registries(unittest.TestCase):
         for law in CONTROL_LAWS:
             self.assertIn(law.topic, TOPICS, law.__name__)
 
-    def test_analyses_have_topics(self):
+    def test_analyses_have_topics_and_groups(self):
+        from spacecraft_ngc.analysis.base import ANALYSIS_GROUPS
         cfg = SimConfig()
         for cls in ANALYSES:
             self.assertIn(cls().topic(cfg), TOPICS, cls.__name__)
+            self.assertIn(cls.group, ANALYSIS_GROUPS, cls.__name__)
+
+    def test_faults_have_topics(self):
+        from spacecraft_ngc.faults import FAULT_TYPES
+        for cls in FAULT_TYPES:
+            self.assertIn(cls.topic, TOPICS, cls.__name__)
+        for key in ('fault_signatures', 'trending', 'anomaly_resolution', 'lifetime'):
+            self.assertIn(key, QUIZZES)
 
     def test_estimators_and_sensors_have_topics(self):
         for cls in (*ESTIMATORS, *SENSOR_TYPES):

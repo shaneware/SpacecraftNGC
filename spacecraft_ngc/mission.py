@@ -129,7 +129,12 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     R('MIS-004', 'RefSat-6 shall recover from deployer separation without ground contact.',
       'The first ground pass may be hours after separation.', 'Analysis', 4, check='separation_recovery'),
     R('MIS-005', 'RefSat-6 shall operate for 3 years in its 500 km sun-synchronous orbit.',
-      'Mission lifetime; drives momentum management and wear.', 'Analysis', 6),
+      'Mission lifetime; drives momentum management and wear.', 'Analysis', 6, check='mission_lifetime'),
+    R('MIS-006', 'Operators shall have RefSat-6\'s recorded housekeeping for at least 99% of the mission, each '
+      'sample on the ground within 24 hours of being recorded.',
+      'Anomaly investigation starts from the record before the anomaly, which is usually out of contact.  A day '
+      'keeps an investigation in step with the next day\'s plan; 99% allows the link\'s scattered losses but no '
+      'long hole.', 'Analysis', 6, check='housekeeping_delivery'),
 
     # ---- ADCS: the share of each mission need the attitude system owns
     R('ADCS-001', 'The ADCS shall reduce body rate from up to 5 °/s per axis to below 0.5 °/s within 3 orbits, '
@@ -169,7 +174,7 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'Test', 1, check='fsw_interface'),
     R('ADCS-010', 'The ADCS flight software shall run in C++ on the flight processor, completing each 10 Hz '
       'step in under 10 ms.',
-      'Leaves 90% of the processor for the rest of the flight software.', 'Test', 7),
+      'Leaves 90% of the processor for the rest of the flight software.', 'Test', 8),
     R('ADCS-011', 'After on-orbit calibration the magnetometer residual error shall be below 300 nT (3σ).',
       'Field error turns directly into B-dot and momentum-dump error.', 'Analysis', 2,
       check='mag_calibration'),
@@ -209,6 +214,21 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'the battery only drains, and how far depends on the tip-off, the attitude and when eclipse comes.  '
       'One worst-looking case cannot show the margin: a Monte Carlo over all of them, plus the corners of '
       'the rate box, can.', 'Analysis', 5, parent='MIS-004', check='tipoff_battery'),
+
+    # ---- C&DH and communications: the record operators work from
+    R('CDH-001', 'The recorder shall hold twice the largest backlog of housekeeping predicted over two days of '
+      'contacts.',
+      'Data waiting for a contact are lost if the recorder fills.  The backlog is not just the longest gap '
+      'between contacts: passes too low to play back let data pile up across several gaps.',
+      'Analysis', 6, parent='MIS-006', check='recorder_sizing'),
+    R('CDH-002', 'Pointing at nadir, the downlink shall have at least 3 dB of margin above 10° elevation.',
+      'Between 3 dB and −3 dB of margin, packet loss rises from 4 in 10 million to one in two.  The 3 dB covers '
+      'what the budget leaves out: fades, interference, errors in the antenna pattern.  Playback starts at 10°.',
+      'Analysis', 6, parent='MIS-006', check='link_margin'),
+    R('CDH-003', 'After time correlation, housekeeping time tags shall be within 50 ms of UTC (3σ).',
+      'An anomaly timeline puts on-board events beside ground commands and passes.  50 ms is half a 10 Hz '
+      'control step, so the order of on-board steps is kept.',
+      'Test', 6, parent='MIS-006', check='telemetry_timing'),
     R('SIM-001', 'The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.',
       'Every magnetic analysis inherits this error.', 'Test', 1, check='sim_igrf'),
     R('SIM-002', 'Disturbance torques shall change the angular momentum by their integrated impulse, '

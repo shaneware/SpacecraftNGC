@@ -56,10 +56,16 @@ void wheel_motor_torques(const Actuators& act, const WheelHealth& healthy, const
     }
 }
 
-void rod_dipoles(const Actuators& act, const Vec3& m, std::array<double, MAX_RODS>& d) {
+void rod_dipoles(const Actuators& act, const Vec3& m, const RodHealth& healthy, std::array<double, MAX_RODS>& d) {
     d.fill(0.0);
     for (std::size_t i = 0; i < act.n_rods; ++i)
-        d[i] = std::clamp(act.rod_axis[i].dot(m), -act.rod_m_max[i], act.rod_m_max[i]);
+        if (healthy[i]) d[i] = std::clamp(act.rod_axis[i].dot(m), -act.rod_m_max[i], act.rod_m_max[i]);
+}
+
+void rod_dipoles(const Actuators& act, const Vec3& m, std::array<double, MAX_RODS>& d) {
+    RodHealth all{};
+    all.fill(true);
+    rod_dipoles(act, m, all, d);
 }
 
 }  // namespace ngc

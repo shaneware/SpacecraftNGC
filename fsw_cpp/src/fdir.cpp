@@ -8,6 +8,7 @@ namespace ngc {
 void Fdir::init(const FswParams& p, const Actuators& act) {
     p_ = &p;
     act_ = &act;
+    drag_.fill(0.0);
     reset();
 }
 
@@ -17,6 +18,8 @@ void Fdir::reset() {
     has_mag_last_ = false;
     mag_same_ = 0;
     wheel_time_.fill(0.0);
+    rod_time_.fill(0.0);
+    norm_time_ = 0.0;
 }
 
 Trips Fdir::update(const SensorFrame& f, double dt, const UnitHealth& failed, const FdirInputs& in) {
@@ -52,6 +55,19 @@ Trips Fdir::update(const SensorFrame& f, double dt, const UnitHealth& failed, co
         }
     }
 
+    // Magnetometer: measured |B| against the onboard model's |B|.  The strength of the
+    // field does not depend on attitude, so this check needs no attitude estimate: it
+    // compares the sensor with knowledge from elsewhere (analytical redundancy).
+    if (in.has_field_norm && f.mag_fresh && f.mag_valid && !failed[idx(Unit::MAGNETOMETER)]) {
+        const double measured = std::sqrt(f.mag_B[0] * f.mag_B[0] + f.mag_B[1] * f.mag_B[1] + f.mag_B[2] * f.mag_B[2]);
+        const bool off = std::abs(measured - in.field_norm) > p.fdir_mag_norm_tol * in.field_norm;
+        norm_time_ = off ? norm_time_ + dt : 0.0;
+        if (norm_time_ >= p.fdir_mag_norm_time) {
+            trips.add(Monitor::MAG_FIELD_NORM, byte(Unit::MAGNETOMETER));
+            norm_time_ = 0.0;
+        }
+    }
+
     // Star tracker: no solution although the predicted geometry is clear
     if (f.star_valid) {
         star_seen_ = true;
@@ -76,6 +92,12 @@ Trips Fdir::update(const SensorFrame& f, double dt, const UnitHealth& failed, co
             const double h0 = in.h_prev[i];
             const double expected = (std::abs(h0) >= act_->wheel_h_max[i] && u * h0 > 0.0) ? 0.0 : u;
             const double hdot = (f.wheel_h[i] - h0) / dt;
+            // Drag: the torque not delivered, positive when it opposes the spin, through
+            // a first-order low-pass filter x += α(sample − x), α = dt/τ.  The filter
+            // averages step-to-step noise; its time constant sets how fast a change shows.
+            const double alpha = std::min(1.0, dt / p.fdir_drag_time);
+            const double spin = static_cast<double>((h0 > 0.0) - (h0 < 0.0));   // sign(h0): bool converts to 0 or 1
+            drag_[i] += alpha * ((expected - hdot) * spin - drag_[i]);
             if (std::abs(hdot - expected) > p.fdir_wheel_tol) {
                 wheel_time_[i] += dt;
                 if (wheel_time_[i] >= p.fdir_wheel_time) {
@@ -84,6 +106,22 @@ Trips Fdir::update(const SensorFrame& f, double dt, const UnitHealth& failed, co
                 }
             } else {
                 wheel_time_[i] = 0.0;
+            }
+        }
+    }
+
+    // Rods: the dipole each driver's current sense reports against last step's command
+    if (in.has_u_prev && f.rod_valid) {
+        for (std::size_t i = 0; i < act_->n_rods; ++i) {
+            if (failed[idx(Unit::ROD_1) + i]) continue;
+            if (std::abs(f.rod_m_meas[i] - in.rod_prev[i]) > p.fdir_rod_tol) {
+                rod_time_[i] += dt;
+                if (rod_time_[i] >= p.fdir_rod_time) {
+                    trips.add(Monitor::ROD_MISMATCH, static_cast<std::uint8_t>(byte(Unit::ROD_1) + i));
+                    rod_time_[i] = 0.0;
+                }
+            } else {
+                rod_time_[i] = 0.0;
             }
         }
     }

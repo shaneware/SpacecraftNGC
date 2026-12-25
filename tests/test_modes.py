@@ -365,17 +365,16 @@ class ClosedLoop(unittest.TestCase):
 
 class Operator(unittest.TestCase):
     def test_recovers_from_safe_only_when_the_hardware_allows(self):
-        from spacecraft_ngc.fsw.messages import Telemetry
-        from spacecraft_ngc.ops.segment import Downlink
+        from spacecraft_ngc.comms.archive import Downlink, Status
+        from spacecraft_ngc.fsw.messages import UNITS
         cfg = mission_config(refsat(), 4, 4)
 
         def contact(failed=()):
             ops = cfg.ground.start(cfg)
-            tlm = Telemetry()
-            tlm.system_mode, tlm.adcs_mode = SystemMode.SAFE, AdcsMode.SUN_SAFE
-            for u in failed:
-                tlm.unit_failed[u] = True
-            ops.operate(Downlink(100.0, 'Svalbard', tlm, 0.8, np.array([6.878e6, 0, 0]), np.zeros(3)))
+            isolated = np.zeros(UNITS, bool)
+            isolated[list(failed)] = True
+            status = Status(99.0, SystemMode.SAFE, AdcsMode.SUN_SAFE, isolated, 0.8)
+            ops.operate(Downlink(100.0, 'Svalbard', status, (), np.array([6.878e6, 0, 0]), np.zeros(3)))
             return ops
         ops = contact()
         self.assertEqual([c.opcode for c in ops.outbox], [Opcode.SET_SYSTEM_MODE])

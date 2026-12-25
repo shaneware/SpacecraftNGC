@@ -46,7 +46,14 @@ bool wheels_span(const Actuators& act, const WheelHealth& healthy);
 void wheel_motor_torques(const Actuators& act, const WheelHealth& healthy, const Vec3& tau,
                          std::array<double, MAX_WHEELS>& u);
 
-// Dipole per rod for the body dipole m, clipped to each rod's limit.
+// healthy[i] is false for a rod FDIR has isolated.
+using RodHealth = std::array<bool, MAX_RODS>;
+
+// Dipole per rod for the body dipole m, clipped to each rod's limit; zero for isolated rods.
+void rod_dipoles(const Actuators& act, const Vec3& m, const RodHealth& healthy, std::array<double, MAX_RODS>& d);
+
+// The same with every rod healthy.  An overload (same name, different parameters) instead
+// of a default argument: a default argument would have to be a RodHealth built at each call.
 void rod_dipoles(const Actuators& act, const Vec3& m, std::array<double, MAX_RODS>& d);
 
 }  // namespace ngc

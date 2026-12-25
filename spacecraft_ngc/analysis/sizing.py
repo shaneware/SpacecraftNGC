@@ -174,6 +174,7 @@ def _run_job(job):
 class SizingAnalysis(Analysis):
     """Wheel and rod sizing against the requirements, with GSFC phase margins."""
     name = 'Sizing'
+    group = 'Design'
     icon = '⚖'
     done_status = 'Actuator sizing complete.'
 

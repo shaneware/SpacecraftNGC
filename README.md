@@ -53,14 +53,17 @@ Feedforward cancels the predictable gravity-gradient and residual-dipole torques
 - Two levels of mode: a system mode (SAFE, COMMISSIONING, NOMINAL) bounds the ADCS modes (DETUMBLE, SUN_SAFE, SUN_POINT, NADIR, TARGET, CALIBRATION, INERTIAL). The allowed pairs are a table.
 - Guidance builds each reference from two directions: the array to the Sun, the imager to nadir or rolled across the track over a target's strip (a push-broom imager sweeps the ground, it does not stare), the track axis along the ground track. Slews are rate- and acceleration-limited, and the wheel law tracks the moving reference with feedforward.
 - Keep-out checks protect the star tracker from the Sun and Earth, and the imager from the Sun.
-- Fault detection, isolation and recovery (FDIR): monitors for a silent IMU, a frozen magnetometer, a star tracker silent while it should see stars, a wheel off its command, rate or pointing limits, and low battery. Responses go from substituting a source to dropping a mode to safe mode.
+- Fault detection, isolation and recovery (FDIR): monitors for a silent IMU, a frozen magnetometer, a magnetometer whose field strength disagrees with the onboard model, a star tracker silent while it should see stars, a wheel off its command, a rod whose current sense disagrees with its command, rate or pointing limits, and low battery. A silent star tracker is power-cycled before it is given up: a latch-up recovers, a dead unit stays isolated. Each wheel's drag is estimated and sent down for trending. Responses go from substituting a source to dropping a mode to safe mode.
 - Time-tagged commands: a 16-slot queue, checked on receipt and again on execution, each acknowledged in telemetry.
 
 **Operations and power**
-- A simulated ground team works only during station contacts (Svalbard and Fairbanks): it reads the downlink, follows a procedure for each mission phase, and plans imaging windows over 24 agricultural targets.
+- A simulated ground team works only during station contacts (Svalbard and Fairbanks): it reads the telemetry that has reached the ground, follows a procedure for each mission phase, and plans imaging windows over 24 agricultural targets.
+- Telemetry as operators receive it: CCSDS housekeeping packets with chosen resolutions, an on-board recorder played back in contact, a UHF link budget in which range and attitude decide which packets arrive, CRC checks and gap detection on the ground, and time correlation of a drifting on-board clock.
 - Five mission phases from the ConOps, from separation through the first image. Fly any range of them; each has an exit criterion and a time limit.
 - A simple battery: array power on the faces with cells, against bus, ADCS, wheel, rod, payload and transmitter loads. The state of charge drives mode decisions.
-- Faults to inject per run, each with a start time: gyro failure, star-tracker loss, stuck magnetometer, failed or seized wheel, external torque.
+- Ten faults to inject per run, each with a start time: gyro failure, a gyro bias jump, star-tracker loss, star-tracker latch-up, stuck or saturated magnetometer, failed or seized wheel, growing wheel friction, a rod stuck on or open, and an external torque. Some trip FDIR at once, some only after a power cycle, and two trip nothing at all: they show only in the trends.
+- A trends console from received telemetry: yellow and red limits with when each was first crossed, derived parameters such as the load residual (measured load minus the power budget for the reported switch states), per-orbit statistics, line, ramp and step fits with time to the limit, and the event log in words.
+- Graded anomaly drills: three orbits of routine operations with a hidden fault and every truth page hidden. Name the unit, the fault and the onset from the telemetry, then read the score and a debrief: the signature, the timeline and the next step.
 
 **Imaging and pointing**
 - A push-broom imager from the Simera Sense MultiScape100 datasheet: 4.74 m pixels from 500 km, a 19.4 km swath, 32 TDI stages.
@@ -75,19 +78,22 @@ Feedforward cancels the predictable gravity-gradient and residual-dipole torques
 - **Pointing Budget**: the budget for a strip at the angle you choose.
 - **Gain Design**: PID designs over a grid of bandwidth and damping, margins first, then flown on imaging strips; the most accurate design inside the image-quality limits wins.
 - **Sizing**: wheel momentum and torque and rod dipole against GSFC-STD-1000 margins for the design phase.
+- **Data Budget**: two days of contacts: the recorder's largest backlog, the wait from recording to the ground, and the link margin at each elevation.
+- **Anomaly Drill**: a numbered drill with a hidden fault (any fault, or only the quiet ones), graded on the Drill page.
+- **Lifetime**: three years of wear from three orbits of routine operations: battery cycle life, wheel revolutions and zero crossings, rod duty, the drag growth FDIR tolerates, and orbit decay through the solar cycle down to the altitude where the rods run out of authority.
 - **Design-review report** from the command line: requirements, pointing, control, sizing and campaigns in Markdown with figures.
 
 **Reference mission and requirements**
 - RefSat-6, a 6U Earth-observation mission in a 500 km sun-synchronous orbit, with a flight hardware layout (array on +Y, imager on −Z, star tracker canted away from the Earth).
-- 26 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
+- 30 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
 
 **Flight software in Python and C++**
 - The flight software talks to the simulator only through generated, fixed-size messages: a parameter table once at start, then sensor data in and commands and telemetry out each step.
 - The whole flight software also exists in C++ (`fsw_cpp/`): every estimator and control law, the MEKF, the onboard IGRF model, and the mode manager with guidance, the command queue, FDIR and actuator allocation. It runs under flight rules: no heap allocation after start-up (tested), no exceptions, warnings as errors.
 - In the simulator the C++ runs as a separate Linux process (inside WSL on Windows) that exchanges the same messages over pipes: software in the loop.
-- A back-to-back test replays Python runs' inputs into the C++ and compares every output: 20 cases, including PID and LQR with feedforward, an uploaded calibration, slews, imaging, calibration, detumble to sun-safe and fault responses. Real values agree to within 1e-11, and every mode decision, event and acknowledgement is identical (requirement SIM-004).
+- A back-to-back test replays Python runs' inputs into the C++ and compares every output: 23 cases, including PID and LQR with feedforward, an uploaded calibration, slews, imaging, calibration, detumble to sun-safe, and fault responses from a seized wheel to a latch-up's power cycle and a stuck rod. Real values agree to within 1e-11, and every mode decision, event and acknowledgement is identical (requirement SIM-004).
 
-**Learning content**: 44 topics with worked examples and 146 quiz questions, from reference frames through Kalman filtering and ground calibration to C++ for flight software, guidance, modes, FDIR, operations, PID and LQR, loop analysis, discrete-time control, push-broom imaging, pointing budgets, campaigns, sizing and gain design.
+**Learning content**: 54 topics with worked examples and 196 quiz questions, from reference frames through Kalman filtering and ground calibration to C++ for flight software, guidance, modes, FDIR, operations, PID and LQR, loop analysis, discrete-time control, push-broom imaging, pointing budgets, campaigns, sizing, gain design, telemetry, the data and link budgets, fault signatures, trending, anomaly resolution and lifetime.
 
 ## Install and launch
 
@@ -135,13 +141,14 @@ The window has three columns.
 - **Mission**: **Fly mission phases with the mode manager** switches from one control law to the mode manager and a ground team. Choose the phases (**From phase**, **Through phase**), a **Hardware Layout** (**Apply Layout** installs the RefSat-6 flight layout on the Spacecraft tab), the ground stations and imaging targets, and the operations, mode manager and battery parameters. A mission run sets its own initial state and duration.
 - **Faults**: one box per fault type. **Inject this fault** turns it on for the next run; each has a start time and its own parameters.
 - **Init State**: initial attitude, body rates and wheel momentum.
-- One tab per analysis (**Monte Carlo**, **Tip-off MC**, **Linear Analysis**, **Pointing Budget**, **Gain Design**, **Sizing**) with its parameters.
+
+These six tabs are under **Setup**. Each analysis's parameters are on its own tab in one of three groups: **Ensembles tools** (Monte Carlo, Tip-off MC), **Design tools** (Linear Analysis, Pointing Budget, Gain Design, Sizing) and **Operations tools** (Data Budget, Anomaly Drill, Lifetime).
 
 At the bottom are **▶ Run Simulation**, **■ Stop** and one button per analysis.
 
 ### Center: see what happened
 
-A 3D view of the spacecraft and Earth, with playback controls, sits beside the plot pages:
+A 3D view of the spacecraft and Earth, with playback controls, sits beside the plot pages. They are in three groups: **Flight** (the first five below), **Operations** (Modes & Operations, Telemetry, Trends, Drill) and **Analysis** (Frequency Response, Pointing Budget, Design, Lifetime).
 
 - **Attitude & Power**: attitude error, body rates, magnetic field and power.
 - **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability. With the MEKF it adds the estimated gyro bias and a NEES panel that says whether the filter is consistent, overconfident or underconfident.
@@ -151,14 +158,18 @@ A 3D view of the spacecraft and Earth, with playback controls, sits beside the p
 - **Modes & Operations** (mission runs): the system and ADCS mode timeline with the mission phases, pointing error in each mode, the battery with ground contacts shaded, and the units FDIR isolated. Below it, the flight-software events and the ground's actions in one time-ordered log.
 
 - **Frequency Response** (Linear Analysis): Bode, Nichols, Nyquist and sensitivity, with margins, and the linear model against the simulation.
+- **Telemetry**: what reached the ground. Any housekeeping field from the archive (real time and playback marked apart), the link margin in each contact against 3 dB, and the recorder. After Data Budget: the two-day recorder, wait, margin and contact plots.
 - **Pointing Budget**: the focal plane with the strip, APE along and across the track, the geolocation budget bars, and RPE against window length.
 - **Design** (Sizing, Gain Design): margin bars against the Phase A/B/C lines, or APE against bandwidth for each damping ratio, with the current and best designs marked.
+- **Trends**: the operations console. A limit table for every trended parameter, the selected trend with its limits and a fit, its per-orbit minimum, mean and maximum, and the events received on the ground.
+- **Drill** (Anomaly Drill): the on-call brief, the diagnosis form and, once submitted, the graded debrief. While a drill is open, only Telemetry, Trends and Drill are shown.
+- **Lifetime** (Lifetime): the share of each wear allowance used by the end of the mission, and the orbit decay curves with the control floor.
 
 The status bar summarizes the run: settling time, residual rate, knowledge error and average power. Each analysis adds its own summary.
 
 ### Right: learn
 
-- **📖 Learn**: 44 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface, C++ for flight software, Phase 4's sun-safe, guidance, modes, FDIR and operations, and Phase 5's control design, loop analysis, imaging, pointing budgets, flight units, campaigns, sizing and gain design. Each analysis opens its topic.
+- **📖 Learn**: 54 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface, C++ for flight software, Phase 4's sun-safe, guidance, modes, FDIR and operations, and Phase 5's control design, loop analysis, imaging, pointing budgets, flight units, campaigns, sizing and gain design, and Phase 6's telemetry packets and resolution, data and link budgets, time correlation, reading telemetry, fault signatures, trending, anomaly resolution and lifetime. Each analysis opens its topic.
 - **Quiz**: questions for the topic you're reading.
 
 **File → Reset to Defaults** restores the starting configuration at any time.
@@ -217,14 +228,14 @@ python -m spacecraft_ngc.fsw.cpp build
 python -m spacecraft_ngc.fsw.cpp test
 python -m spacecraft_ngc.fsw.cpp bench            # time one step through the pipe
 
-# Compare the C++ flight software with the Python reference (about two minutes)
+# Compare the C++ flight software with the Python reference (23 cases, about four minutes)
 python -m spacecraft_ngc.fsw.back_to_back
 
 # Write the design-review report to docs/design-review/ (runs the whole matrix and every campaign: about half an hour)
 python -m spacecraft_ngc.report --html
 python -m spacecraft_ngc.report --fast             # quick checks only
 
-# Run the test suite (about 7 minutes)
+# Run the test suite (204 tests, about 12 minutes)
 python -m unittest discover -s tests
 ```
 

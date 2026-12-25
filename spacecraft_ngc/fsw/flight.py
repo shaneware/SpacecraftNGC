@@ -8,7 +8,7 @@ One step, in this order (the C++ keeps the same order, so the two agree):
    3. field for the controller: the magnetometer, or the onboard model at the estimated
       attitude once the magnetometer is isolated
    4. magnetometer rate estimate, for the detumble criteria (needs no gyro)
-   5. fault monitors (fdir.py), then the responses: isolate, reallocate, safe mode
+   5. fault monitors (fdir.py), then the responses: isolate, reallocate, reset, safe mode
    6. uplink: check and store the command this step carries (commands.py)
    7. run every stored command whose time has come
    8. autonomous transitions: detumble → sun-safe, battery, imaging and calibration ends,
@@ -40,6 +40,15 @@ component perpendicular to B:
 
 The component along B is invisible, but the field direction turns twice per orbit, so a
 rate cannot hide there for long.  The estimate is low-pass filtered (20 s).
+
+Star-tracker reset.  A heavy ion can latch a CMOS circuit into a short between supply and
+ground (single-event latch-up): the unit stops working and draws extra current until its
+power is removed.  Isolation alone leaves it latched, so FDIR follows the isolation with a
+power cycle: the switch opens for fdir_star_reset_time, then the tracker boots.  If it
+gives a solution before the predicted-clear time adds up to fdir_star_time again, it
+returns to use (UNIT_RECOVERED); otherwise it stays isolated, as a dead tracker would.
+A reset is the first rung of the usual recovery ladder: reset the unit, then switch to a
+redundant unit, then safe mode and the ground.
 """
 
 import numpy as np
@@ -109,7 +118,10 @@ class ModeFsw:
         self.q_inertial = np.array([0.0, 0.0, 0.0, 1.0])
         self.payload_on = False
         self.pointing_error = 0.0
-        self.u_prev, self.h_prev = None, None
+        self.u_prev, self.h_prev, self.rod_prev = None, None, None
+        self.star_off_until = 0.0                  # star-tracker reset: power off until this time
+        self.star_resetting = False                # after the reset: watching for a solution
+        self.star_watch = 0.0                      # predicted-clear time watched so far (s)
         self.imu_ok = False
         self.entry_pending = True                  # reset the first mode's law and slew on the first step
         self._start_laws()
@@ -262,6 +274,7 @@ class ModeFsw:
         if op == Opcode.CLEAR_FAULTS:
             self.failed[:] = False
             self.fdir.reset()
+            self.star_off_until, self.star_resetting = 0.0, False
             self._event(E.FAULTS_CLEARED)
             return C.EXECUTED
         return C.REJECTED_BAD_ARGUMENT
@@ -327,8 +340,12 @@ class ModeFsw:
         # 5. fault monitors and responses
         h = np.array(frame.wheel_h[:self.n_wheels], float)
         if p.fdir_enabled:
+            field_norm = None
+            if self.field is not None and frame.mag_fresh and frame.mag_valid and not self.failed[Unit.MAGNETOMETER]:
+                field_norm = float(np.linalg.norm(self.field(frame.gnss_r, t)))
             trips = self.fdir.update(frame, dt, self.failed, pointing, float(np.linalg.norm(know.omega)),
-                                     self.pointing_error, star_clear, self.u_prev, self.h_prev)
+                                     self.pointing_error, star_clear, self.u_prev, self.h_prev, self.rod_prev,
+                                     field_norm)
             for monitor, unit in trips:
                 self._event(E.FAULT, monitor, unit)
                 if unit < UNITS:
@@ -337,8 +354,20 @@ class ModeFsw:
                     self._enter_safe(R.FAULT if monitor != Monitor.LOW_POWER else R.LOW_POWER, know, rate)
                 elif monitor == Monitor.WHEEL_MISMATCH and self.adcs in WHEEL_MODES and not self._wheels_ok():
                     self._enter_safe(R.FAULT, know, rate)
-                elif monitor == Monitor.STAR_NO_SOLUTION and self.adcs == M.TARGET:
-                    self._set_adcs(M.NADIR, R.FAULT, know)
+                elif monitor == Monitor.STAR_NO_SOLUTION:
+                    if self.adcs == M.TARGET:
+                        self._set_adcs(M.NADIR, R.FAULT, know)
+                    self.star_off_until = t + p.fdir_star_reset_time
+                    self.star_resetting, self.star_watch = True, 0.0
+                    self._event(E.UNIT_RESET, Unit.STAR_TRACKER)
+                # ROD_MISMATCH, MAG_FROZEN, MAG_FIELD_NORM: isolation is the whole response
+            if self.star_resetting and t >= self.star_off_until:
+                if frame.star_valid:
+                    self.failed[Unit.STAR_TRACKER] = self.star_resetting = False
+                    self._event(E.UNIT_RECOVERED, Unit.STAR_TRACKER)
+                elif star_clear:
+                    self.star_watch += dt
+                    self.star_resetting = self.star_watch < p.fdir_star_time
 
         # 6. uplink   7. due commands
         if command.has_command:
@@ -404,7 +433,9 @@ class ModeFsw:
 
         # allocation
         healthy = (~self.failed[Unit.WHEEL_1:Unit.WHEEL_1 + n]).astype(float)
-        cmd.rod_dipole[:len(self.rod_m_max)] = allocation.rod_dipoles(self.rod_axes, self.rod_m_max, cmd.dipole)
+        k = len(self.rod_m_max)
+        rods_ok = (~self.failed[Unit.ROD_1:Unit.ROD_1 + k]).astype(float)
+        cmd.rod_dipole[:k] = allocation.rod_dipoles(self.rod_axes, self.rod_m_max, cmd.dipole, rods_ok)
         if self.adcs in (M.DETUMBLE, M.SUN_SAFE):
             u_max = np.minimum(self.wheel_tau_max, 0.5 * p.bdot_m_max * float(np.linalg.norm(B)))
             u = np.clip(-h / WHEEL_SPINDOWN_S, -u_max, u_max) * healthy
@@ -414,7 +445,9 @@ class ModeFsw:
             cmd.wheel_motor_torque[:n] = allocation.wheel_motor_torques(self.wheel_axes, healthy, cmd.wheel_torque,
                                                                          self.wheel_tau_max)
         cmd.payload_on = self.payload_on
-        self.u_prev, self.h_prev = cmd.wheel_motor_torque[:n].copy(), h
+        cmd.unit_power_off[Unit.ROD_1:Unit.ROD_1 + k] = self.failed[Unit.ROD_1:Unit.ROD_1 + k]
+        cmd.unit_power_off[Unit.STAR_TRACKER] = t < self.star_off_until
+        self.u_prev, self.h_prev, self.rod_prev = cmd.wheel_motor_torque[:n].copy(), h, cmd.rod_dipole[:k].copy()
 
         # 11. telemetry
         tlm = Telemetry(know.q, know.omega, B, know.q_source, know.omega_source, B_src,
@@ -429,6 +462,7 @@ class ModeFsw:
         tlm.star_sun_margin, tlm.star_earth_margin = star_sun, star_earth
         tlm.payload_on = self.payload_on
         tlm.unit_failed = self.failed.copy()
+        tlm.wheel_drag[:n] = self.fdir.drag
         tlm.cmd_last_seq, tlm.cmd_last_status, tlm.queue_depth = self.cmd_seq, self.cmd_status, len(self.queue)
         for i, (kind, arg, detail) in enumerate(self.events[:EVENTS]):
             tlm.event_kind[i], tlm.event_arg[i], tlm.event_detail[i] = kind, arg, detail

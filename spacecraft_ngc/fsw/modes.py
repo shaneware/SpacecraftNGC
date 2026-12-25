@@ -85,12 +85,20 @@ class ModeConfig:
     fdir_enabled: bool = param(True, 'Fault monitors (FDIR) on')
     fdir_imu_time_s: float = param(5.0, 'IMU silent for (s): failed')
     fdir_mag_samples: int = param(10, 'Identical magnetometer samples: frozen')
-    fdir_star_time_s: float = param(120.0, 'Star tracker silent while clear for (s): failed')
+    fdir_star_time_s: float = param(120.0, 'Star tracker silent while clear for (s): failed',
+                                    hint='  ← also the wait after a reset: longer than its boot')
     fdir_wheel_time_s: float = param(10.0, 'Wheel off its command for (s): failed')
     fdir_wheel_tol_Nm: float = param(5e-5, 'Wheel torque tolerance (N·m)', hint='  ← 0.7% of the RWP050 maximum')
     fdir_rate_limit_deg_s: float = param(2.0, 'Rate limit in pointing modes (°/s)')
     fdir_pointing_limit_deg: float = param(10.0, 'Pointing-error limit (°)')
     fdir_pointing_time_s: float = param(30.0, 'Rate or pointing limit exceeded for (s)')
+    fdir_rod_tol_Am2: float = param(0.02, 'Rod dipole tolerance (A·m²)', hint='  ← 10% of the rod limit')
+    fdir_rod_time_s: float = param(10.0, 'Rod off its command for (s): failed')
+    fdir_mag_norm_tol: float = param(0.25, 'Field strength tolerance vs model (fraction)',
+                                     hint='  ← covers model error, calibration and rod fields')
+    fdir_mag_norm_time_s: float = param(30.0, 'Field strength off the model for (s): failed')
+    fdir_star_reset_s: float = param(10.0, 'Star tracker power-off for a reset (s)', hint='  ← clears a latch-up')
+    fdir_drag_time_s: float = param(300.0, 'Wheel-drag telemetry filter (s)')
 
     def pointing(self):
         """The wheel pointing law whose ground design gives the pointing modes their gains."""

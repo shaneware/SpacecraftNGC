@@ -76,7 +76,8 @@ InitStatus Fsw::init(const FswParams& p) {
             return InitStatus::BAD_ENUM;
         if (!allowed(p.initial_system_mode, p.initial_adcs_mode)) return InitStatus::BAD_MODE;
         // Divisors and limits the mode manager relies on.  !(x > 0) also catches NaN.
-        if (!(p.slew_rate > 0.0) || !(p.slew_accel > 0.0) || !(p.cal_period > 0.0)) return InitStatus::BAD_LIMIT;
+        if (!(p.slew_rate > 0.0) || !(p.slew_accel > 0.0) || !(p.cal_period > 0.0) || !(p.fdir_drag_time > 0.0))
+            return InitStatus::BAD_LIMIT;
     }
     const bool needs_field = p.estimator != EstimatorKind::PERFECT;
     OnboardField field;

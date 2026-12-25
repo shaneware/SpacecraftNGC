@@ -12,6 +12,10 @@ from .pointing_budget import PointingBudgetAnalysis
 from .tipoff import TipOffMonteCarlo
 from .sizing import SizingAnalysis
 from .gain_design import GainDesignAnalysis
+from .data_budget import DataBudgetAnalysis
+from .drill import AnomalyDrillAnalysis
+from .lifetime import LifetimeAnalysis
 
 ANALYSES: tuple[type[Analysis], ...] = (SingleRun, MonteCarlo, TipOffMonteCarlo, LinearAnalysis,
-                                         PointingBudgetAnalysis, GainDesignAnalysis, SizingAnalysis)
+                                         PointingBudgetAnalysis, GainDesignAnalysis, SizingAnalysis,
+                                         DataBudgetAnalysis, AnomalyDrillAnalysis, LifetimeAnalysis)

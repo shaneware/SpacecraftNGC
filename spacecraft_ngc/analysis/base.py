@@ -37,11 +37,19 @@ class AnalysisResult:
     nees:    object = None   # analysis/monte_carlo.EnsembleNees, drawn on Sensors & Estimation
     sizing:  object = None   # analysis/sizing.Sizing, for the Design page
     gains:   object = None   # analysis/gain_design.GainTrade, for the Design page
+    data_budget: object = None   # analysis/data_budget.DataBudget, for the Telemetry page
+    drill:   object = None   # ops/drills.Drill: the hidden fault; the GUI hides truth until it is graded
+    lifetime: object = None  # analysis/lifetime.Wear, for the Lifetime page
+
+
+# Sim Config groups for analysis parameter tabs, in tab order
+ANALYSIS_GROUPS = ('Ensembles', 'Design', 'Operations')
 
 
 @dataclass(frozen=True)
 class Analysis:
     name: ClassVar[str]          # button / tab text
+    group: ClassVar[str]         # Sim Config group its parameter tab sits in: ANALYSIS_GROUPS
     icon: ClassVar[str]
     done_status: ClassVar[str]
 

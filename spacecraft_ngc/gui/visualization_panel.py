@@ -28,12 +28,16 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from ..simulation import SimResult
 from ..analysis import AnalysisResult
-from ..fsw.messages import AdcsMode, CommandStatus, FswEvent, Monitor, Reason, SystemMode, Unit
+from ..fsw.events import describe as describe_event
+from ..fsw.messages import AdcsMode, FswEvent, SystemMode, Unit
 from ..fsw.modes import ModeConfig
 from ..consistency import chi2_band, consistency
 from ..physics.disturbances import DISTURBANCES
 from ..utils.quaternions import quat_rotate, quat_to_dcm
-from . import design_page, frequency_page, pointing_page
+from . import design_page, frequency_page, lifetime_page, pointing_page
+from .telemetry_page import TelemetryPage
+from .trending_page import TrendsPage
+from .drill_page import DrillPage
 from ..utils.frames import eci_to_lvlh_dcm, sun_vector_eci, heliocentric_dcm
 
 BG    = '#1e1e2e'
@@ -68,6 +72,13 @@ def _polar_scale(K: np.ndarray) -> np.ndarray:
     _, s, Vt = np.linalg.svd(K)
     return np.diag(Vt.T @ np.diag(s) @ Vt) - 1.0
 
+
+
+# The plot pages, grouped: Flight (the physics of a run), Operations (modes, telemetry and the
+# ground's view), Analysis (the design tools)
+PAGE_GROUPS = (('Flight', ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration')),
+               ('Operations', ('Modes & Operations', 'Telemetry', 'Trends', 'Drill')),
+               ('Analysis', ('Frequency Response', 'Pointing Budget', 'Design', 'Lifetime')))
 
 class VisualizationPanel(ttk.Frame):
     """
@@ -112,22 +123,27 @@ class VisualizationPanel(ttk.Frame):
         # ---- Main content: paned window ----
         pane = ttk.PanedWindow(self, orient='horizontal')
         pane.pack(fill='both', expand=True, padx=4, pady=4)
+        self._pane = pane
 
         # Left: 3D attitude sphere
         left_frame = ttk.LabelFrame(pane, text="Attitude Sphere / Spacecraft View")
         pane.add(left_frame, weight=2)
         self._build_3d_view(left_frame)
 
-        # Right: time-series plots, one notebook page per figure
+        # Right: the plots, one page per figure, in three groups so every tab label fits
         right_frame = ttk.LabelFrame(pane, text="Time-Series Data")
         pane.add(right_frame, weight=3)
         self._plot_nb = ttk.Notebook(right_frame)
         self._plot_nb.pack(fill='both', expand=True)
-        pages = {name: ttk.Frame(self._plot_nb) for name in
-                 ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration',
-                  'Modes & Operations', 'Frequency Response', 'Pointing Budget', 'Design')}
-        for name, page in pages.items():
-            self._plot_nb.add(page, text=name)
+        pages, self._group_of = {}, {}
+        for group, names in PAGE_GROUPS:
+            inner = ttk.Notebook(self._plot_nb)
+            self._plot_nb.add(inner, text=group)
+            for name in names:
+                pages[name] = ttk.Frame(inner)
+                inner.add(pages[name], text=name)
+                self._group_of[str(pages[name])] = inner
+            inner.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
         self._build_plots(pages['Attitude & Power'])
         self._sensor_fig, self._sensor_canvas = self._figure(pages['Sensors & Estimation'])
         self._act_fig, self._act_canvas = self._figure(pages['Actuators'])
@@ -142,12 +158,20 @@ class VisualizationPanel(ttk.Frame):
         self._cal_fig, self._cal_canvas = self._figure(pages['Calibration'])
         self._cal_page, self._cal_stale = pages['Calibration'], False
         self._build_ops_page(pages['Modes & Operations'])
+        self._telemetry = TelemetryPage(pages['Telemetry'], self._figure, self._style, self._legend)
+        self._trends = TrendsPage(pages['Trends'], self._figure, self._style, self._legend)
+        self._drill = DrillPage(pages['Drill'], on_graded=self._end_drill)
+        self.on_drill_graded = lambda grade: None      # the app sets this to report the score
+        self._pages = pages
+        self._drill_result = None       # the AnalysisResult of an open drill
         self._freq_fig, self._freq_canvas = self._figure(pages['Frequency Response'])
         self._freq_page = pages['Frequency Response']
         self._budget_fig, self._budget_canvas = self._figure(pages['Pointing Budget'])
         self._budget_page = pages['Pointing Budget']
         self._design_fig, self._design_canvas = self._figure(pages['Design'])
         self._design_page = pages['Design']
+        self._life_fig, self._life_canvas = self._figure(pages['Lifetime'])
+        self._life_page = pages['Lifetime']
         self._plot_nb.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
 
         # ---- Playback controls ----
@@ -168,6 +192,22 @@ class VisualizationPanel(ttk.Frame):
                                   variable=self._slider_var, orient='horizontal',
                                   command=self._on_slider)
         self._slider.pack(side='left', fill='x', expand=True, padx=4)
+
+    def place_sash(self):
+        """The 3D view on a third of the panel, the plots on the rest (called once sized)."""
+        width = self._pane.winfo_width()
+        if width > 100:
+            self._pane.sashpos(0, int(0.32 * width))
+
+    def _show_page(self, page):
+        """Bring one plot page to the front: its group, then its tab."""
+        inner = self._group_of[str(page)]
+        self._plot_nb.select(inner)
+        inner.select(page)
+
+    def _page_showing(self, page) -> bool:
+        inner = self._group_of[str(page)]
+        return self._plot_nb.select() == str(inner) and inner.select() == str(page)
 
     # ------------------------------------------------------------------
     # 3D attitude sphere
@@ -506,22 +546,6 @@ class VisualizationPanel(ttk.Frame):
         self._ops_log.tag_configure('fault', foreground=RED)
         self._ops_log.tag_configure('ground', foreground=GREEN)
 
-    @staticmethod
-    def _describe_event(kind, arg, detail) -> tuple[str, str]:
-        """(text, tag) for one flight-software event."""
-        if kind == FswEvent.SYSTEM_MODE:
-            return f'system mode {SystemMode(arg).name}  ({Reason(detail).name})', 'fsw'
-        if kind == FswEvent.ADCS_MODE:
-            return f'ADCS mode {AdcsMode(arg).name}  ({Reason(detail).name})', 'fsw'
-        if kind == FswEvent.FAULT:
-            unit = Unit(detail).name if detail < len(Unit) else '-'
-            return f'FAULT {Monitor(arg).name}  (unit {unit})', 'fault'
-        if kind == FswEvent.COMMAND:
-            return f'command #{arg}: {CommandStatus(detail).name}', 'fsw'
-        if kind == FswEvent.PAYLOAD:
-            return f'payload {"on" if arg else "off"}', 'fsw'
-        return kind.name, 'fsw'
-
     def _update_ops_page(self, result: SimResult):
         fig = self._ops_fig
         fig.clear()
@@ -611,8 +635,11 @@ class VisualizationPanel(ttk.Frame):
         self._ops_canvas.draw()
 
         # the log: flight-software events (blue, faults red) and the ground (green), in time order
-        lines = [(float(t_), *self._describe_event(k, a, d)) for t_, k, a, d in result.events
-                 if k != FswEvent.NONE]
+        lines = []
+        for t_, k, a, d in result.events:
+            if k != FswEvent.NONE:
+                text, fault = describe_event(k, a, d)
+                lines.append((float(t_), text, 'fault' if fault else 'fsw'))
         lines += [(float(t_), f'GROUND  {text}', 'ground') for t_, text in result.ops_log]
         for t_, text, tag in sorted(lines, key=lambda x: x[0]):
             self._ops_log.insert('end', f'{t_:9.0f} s  {text}\n', tag)
@@ -621,7 +648,7 @@ class VisualizationPanel(ttk.Frame):
     def _maybe_update_calibration(self):
         """Fit the ground calibration only when its page is showing: it evaluates IGRF at every sample."""
         if self._cal_stale and self._result is not None and \
-                self._plot_nb.select() == str(self._cal_page):
+                self._page_showing(self._cal_page):
             self._cal_stale = False
             self._update_calibration_plots(self._result)
 
@@ -803,8 +830,51 @@ class VisualizationPanel(ttk.Frame):
     # Public interface
     # ------------------------------------------------------------------
 
+    # Pages the ground has during a drill: what came down the link, and the drill itself
+    _GROUND_PAGES = ('Telemetry', 'Trends', 'Drill')
+
+    def _show_truth(self, shown: bool):
+        """Hide or restore every page built from truth, and the playback of the true attitude."""
+        state = 'normal' if shown else 'hidden'
+        for name, page in self._pages.items():
+            if name not in self._GROUND_PAGES:
+                self._group_of[str(page)].tab(page, state=state)
+        for inner in set(self._group_of.values()):
+            if not any(name in self._GROUND_PAGES and self._group_of[str(p)] is inner
+                       for name, p in self._pages.items()):
+                self._plot_nb.tab(inner, state=state)
+        self._play_btn.config(state='normal' if shown else 'disabled')
+        self._slider.config(state='normal' if shown else 'disabled')
+
+    def _end_drill(self, grade):
+        """The diagnosis is in: bring back the truth and draw it."""
+        result, self._drill_result = self._drill_result, None
+        self._show_truth(True)
+        self._show_all(result)
+        self._show_page(self._pages['Drill'])
+        self.on_drill_graded(grade)
+
     def show_result(self, analysis_result: AnalysisResult):
-        """Load an analysis result: animate its nominal run, shade its bands."""
+        """Load an analysis result.  A drill shows only the ground's pages until it is graded."""
+        if analysis_result.drill is None:
+            if self._drill_result is not None:
+                self._drill_result = None
+                self._show_truth(True)
+            self._drill.clear()
+            self._show_all(analysis_result)
+            return
+        self._drill_result = analysis_result
+        self._reset_playback()
+        self._show_truth(False)
+        self._result = None
+        self._draw_attitude_sphere(None, 0)
+        self._telemetry.show(analysis_result.nominal, None)
+        self._trends.show(analysis_result.nominal)
+        self._drill.start(analysis_result.drill, analysis_result.nominal)
+        self._show_page(self._pages['Drill'])
+
+    def _show_all(self, analysis_result: AnalysisResult):
+        """Animate the nominal run, shade its bands, and fill every page."""
         result = analysis_result.nominal
         self._result = result
         self._bands = analysis_result.bands
@@ -818,9 +888,12 @@ class VisualizationPanel(ttk.Frame):
         self._update_actuator_plots(result)
         self._update_disturbance_plots(result)
         self._update_ops_page(result)
+        self._telemetry.show(result, analysis_result.data_budget)
+        self._trends.show(result)
         self._update_frequency_page(analysis_result.linear)
         self._update_budget_page(analysis_result.budget)
         self._update_design_page(analysis_result.sizing, analysis_result.gains)
+        self._update_lifetime_page(analysis_result.lifetime)
         self._cal_stale = True
         self._maybe_update_calibration()
         self._update_3d(0)
@@ -833,7 +906,7 @@ class VisualizationPanel(ttk.Frame):
                                 ha='center', va='center', color=TEXT, fontsize=9)
         else:
             frequency_page.draw(self._freq_fig, rep, self._style, self._legend)
-            self._plot_nb.select(self._freq_page)
+            self._show_page(self._freq_page)
         self._freq_canvas.draw()
 
     def _update_budget_page(self, budget):
@@ -844,7 +917,7 @@ class VisualizationPanel(ttk.Frame):
                                   ha='center', va='center', color=TEXT, fontsize=9)
         else:
             pointing_page.draw(self._budget_fig, budget, self._style, self._legend)
-            self._plot_nb.select(self._budget_page)
+            self._show_page(self._budget_page)
         self._budget_canvas.draw()
 
     def _update_design_page(self, sizing, gains):
@@ -855,8 +928,19 @@ class VisualizationPanel(ttk.Frame):
                                   ha='center', va='center', color=TEXT, fontsize=9)
         else:
             design_page.draw(self._design_fig, sizing, gains, self._style, self._legend)
-            self._plot_nb.select(self._design_page)
+            self._show_page(self._design_page)
         self._design_canvas.draw()
+
+    def _update_lifetime_page(self, wear):
+        if wear is None:
+            self._life_fig.clear()
+            self._life_fig.text(0.5, 0.5, 'Run Lifetime to add up three years of wear and orbit decay\n'
+                                          'from a few orbits of routine operations (MIS-005).',
+                                ha='center', va='center', color=TEXT, fontsize=9)
+        else:
+            lifetime_page.draw(self._life_fig, wear, self._style, self._legend)
+            self._show_page(self._life_page)
+        self._life_canvas.draw()
 
     def _update_3d(self, idx: int):
         if self._result is not None:

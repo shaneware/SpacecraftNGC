@@ -161,8 +161,16 @@ class SpacecraftNgcApp:
         main_pane = ttk.PanedWindow(self.root, orient='horizontal')
         main_pane.pack(fill='both', expand=True, padx=4, pady=4)
 
+        # Each column asks for a fixed width and ignores its children's requests
+        # (pack_propagate off).  Otherwise a notebook with many tabs asks for the width of
+        # all its labels, the paned window grows that column, and the plots get squeezed.
+        def column(width):
+            f = ttk.Frame(main_pane, width=width)
+            f.pack_propagate(False)
+            return f
+
         # ---- Left: config notebook ----
-        left_frame = ttk.Frame(main_pane)
+        left_frame = column(420)
         main_pane.add(left_frame, weight=1)
 
         config_nb = ttk.Notebook(left_frame)
@@ -184,23 +192,39 @@ class SpacecraftNgcApp:
                                          on_layout=self._apply_layout)
         self._sim_ctrl.pack(fill='both', expand=True)
 
-        # Run controls at bottom of left panel
-        self._build_run_controls(left_frame)
+        # Run controls at the bottom of the left panel, always whole: pack gives space in
+        # packing order, so they are packed ahead of the notebook (before=) and the notebook
+        # takes what is left.  A long scenario description then shrinks the tabs, not these.
+        self._build_run_controls(left_frame, before=config_nb)
 
         # ---- Center: visualization ----
-        center_frame = ttk.Frame(main_pane)
+        center_frame = column(600)
         main_pane.add(center_frame, weight=4)
 
         self._vis_panel = VisualizationPanel(center_frame)
         self._vis_panel.pack(fill='both', expand=True)
         self._vis_panel.on_upload_calibration = lambda cal: self._sim_ctrl.set_calibration(cal)
+        self._vis_panel.on_drill_graded = lambda g: self._set_status(
+            f'Drill graded: {g.total} / 100.  The truth pages are back: check the debrief against them.',
+            self._sim_info_label.cget('text'))
 
         # ---- Right: education ----
-        right_frame = ttk.Frame(main_pane)
+        right_frame = column(260)
         main_pane.add(right_frame, weight=2)
 
         self._edu_panel = EducationPanel(right_frame)
         self._edu_panel.pack(fill='both', expand=True)
+
+        # A paned window starts each column at its requested width; the weights only share
+        # out later resizes.  The requests depend on tab labels and form widths, so place the
+        # dividers by fraction once the window has its size.
+        def place_sashes():
+            width = main_pane.winfo_width()
+            if width > 100:
+                main_pane.sashpos(0, int(0.33 * width))
+                main_pane.sashpos(1, int(0.80 * width))
+                self._vis_panel.place_sash()
+        self.root.after(100, place_sashes)
 
     def _apply_layout(self, name: str):
         """Install a hardware layout (layouts.py) on the shared spacecraft; returns its payload."""
@@ -215,9 +239,9 @@ class SpacecraftNgcApp:
         self._sc_panel.refresh()
         return layout.payload
 
-    def _build_run_controls(self, parent):
+    def _build_run_controls(self, parent, before):
         frame = ttk.LabelFrame(parent, text="Simulation Controls", padding=6)
-        frame.pack(fill='x', padx=2, pady=4)
+        frame.pack(side='bottom', fill='x', padx=2, pady=4, before=before)
 
         # Run and Stop on the first row; the other analyses in a grid of equal columns, so a
         # new analysis in the registry adds a cell instead of pushing buttons off the panel.
@@ -359,6 +383,9 @@ class SpacecraftNgcApp:
         self._set_running(False)
 
         self._vis_panel.show_result(result)
+        if result.drill is not None:        # the truth metrics would give the answer away
+            self._set_status(analysis.done_status, result.summary.strip(' |'))
+            return
 
         m = result.nominal.metrics()
         settled = m['settling_time_s']

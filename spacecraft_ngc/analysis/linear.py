@@ -236,6 +236,7 @@ def validate(cfg: SimConfig, rep: LinearReport, step_deg: float, duration_s: flo
 class LinearAnalysis(Analysis):
     """Margins and frequency response of the wheel pointing loop, then a full-simulation check."""
     name = 'Linear Analysis'
+    group = 'Design'
     icon = '∿'
     done_status = 'Linear analysis complete.'
 

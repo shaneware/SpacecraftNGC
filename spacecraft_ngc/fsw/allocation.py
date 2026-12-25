@@ -15,7 +15,9 @@ one failure leaves A Aᵀ singular, and 3-axis wheel control is lost (`wheels_sp
 Each motor command is then limited to its torque limit, as the motor driver would.
 
 Rods.  Each rod drives the projection of the requested dipole on its axis, limited to
-its dipole limit.  Cross-coupling between rods is ignored.
+its dipole limit.  Cross-coupling between rods is ignored.  An isolated rod gets no
+command; with three orthogonal rods the dipole along its axis is lost, so momentum
+dumping works only while the field turns the others' torque the right way.
 
 The C++ (fsw_cpp/src/allocation.cpp) does the same arithmetic in the same order.
 """
@@ -42,8 +44,9 @@ def wheel_motor_torques(axes: np.ndarray, healthy: np.ndarray, tau_body: np.ndar
     return np.clip(u, -tau_max, tau_max)
 
 
-def rod_dipoles(axes: np.ndarray, m_max: np.ndarray, m_body: np.ndarray) -> np.ndarray:
-    """Dipole per rod along its axis (axes: n × 3)."""
+def rod_dipoles(axes: np.ndarray, m_max: np.ndarray, m_body: np.ndarray, healthy=None) -> np.ndarray:
+    """Dipole per rod along its axis (axes: n × 3); zero for rods not healthy."""
     if len(axes) == 0:
         return np.zeros(0)
-    return np.clip(axes @ m_body, -m_max, m_max)
+    d = np.clip(axes @ m_body, -m_max, m_max)
+    return d if healthy is None else d * healthy

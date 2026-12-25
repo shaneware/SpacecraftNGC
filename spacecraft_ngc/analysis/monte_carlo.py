@@ -52,6 +52,7 @@ from .campaign import RunRecord, child_seeds, run_parallel, simulate
 class MonteCarlo(Analysis):
     """Dispersed runs around the nominal configuration."""
     name = 'Monte Carlo'
+    group = 'Ensembles'
     icon = '🎲'
     done_status = 'Monte Carlo complete.'
 

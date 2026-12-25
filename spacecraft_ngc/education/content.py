@@ -701,6 +701,14 @@ from .design_topics import DESIGN_TOPICS  # noqa: E402  (actuator sizing, gain d
 
 TOPICS.update(DESIGN_TOPICS)
 
+from .telemetry_topics import TELEMETRY_TOPICS  # noqa: E402  (packets, data and link budgets, time correlation)
+
+TOPICS.update(TELEMETRY_TOPICS)
+
+from .anomaly_topics import ANOMALY_TOPICS  # noqa: E402  (fault signatures, trending, anomaly resolution, lifetime)
+
+TOPICS.update(ANOMALY_TOPICS)
+
 
 def get_topic_list() -> list[tuple[str, str, str]]:
     """Return list of (key, icon, title) for all topics."""

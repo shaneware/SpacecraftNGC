@@ -10,8 +10,11 @@ from tkinter import ttk
 import numpy as np
 
 from ..analysis import ANALYSES
+from ..analysis.base import ANALYSIS_GROUPS
 from ..buses import apply_preset
 from ..catalog import DATASHEETS
+from ..comms.cdh import CdhConfig
+from ..comms.link import RadioLink
 from ..control.laws import CONTROL_LAWS
 from ..estimation import ESTIMATORS
 from ..faults import FAULT_TYPES
@@ -99,12 +102,20 @@ class SimControlPanel(ttk.Frame):
 
     def _build_ui(self):
         self._build_scenario_row()
-        nb = ttk.Notebook(self)
-        nb.pack(fill='both', expand=True)
+        # Two levels of tabs: the run's setup, then one group per kind of analysis.  One row
+        # of fourteen tabs does not fit the column; a new analysis joins its class's group.
+        groups = ttk.Notebook(self)
+        groups.pack(fill='both', expand=True)
+        group_nb = {}
+        for name in ('Setup', *(f'{g} tools' for g in ANALYSIS_GROUPS)):
+            group_nb[name] = ttk.Notebook(groups)
+            groups.add(group_nb[name], text=name)
+        nb = group_nb['Setup']
 
-        def tab(text, scroll=False):
-            outer = ttk.Frame(nb, padding=0 if scroll else 6)
-            nb.add(outer, text=text)
+        def tab(text, scroll=False, parent=None):
+            parent = parent or nb
+            outer = ttk.Frame(parent, padding=0 if scroll else 6)
+            parent.add(outer, text=text)
             if not scroll:
                 return outer
             sf = ScrollFrame(outer)
@@ -126,7 +137,7 @@ class SimControlPanel(ttk.Frame):
         self._analysis_forms = {}
         for cls in ANALYSES:
             if tunable_fields(cls):
-                f = tab(cls.name)
+                f = tab(cls.name, parent=group_nb[f'{cls.group} tools'])
                 _heading(f, f"{cls.name} Parameters", 0)
                 self._analysis_forms[cls] = ParamForm(f, cls, row=1)
                 f.columnconfigure(1, weight=1)
@@ -496,6 +507,11 @@ class SimControlPanel(ttk.Frame):
         _separator(f, row)
         _heading(f, "Battery and Loads (every run)", row + 1)
         self._power_form = ParamForm(f, PowerSystem, row=row + 2)
+        row = self._power_form.next_row
+        _separator(f, row)
+        _heading(f, "Telemetry: Data Handling and Radio (every run)", row + 1)
+        self._cdh_form = ParamForm(f, CdhConfig, row=row + 2)
+        self._link_form = ParamForm(f, RadioLink, row=self._cdh_form.next_row)
         f.columnconfigure(1, weight=1)
 
     def _apply_layout(self):
@@ -599,6 +615,7 @@ class SimControlPanel(ttk.Frame):
             disturbances  = tuple(k for k, var in self._disturbance_vars.items() if var.get()),
             solar_panel_normals = solar_panel_normals,
             power         = self._power_form.value(),
+            cdh           = replace(self._cdh_form.value(), link=self._link_form.value()),
             payload       = self.payload,
             faults        = tuple(x for x in (form.value() for form in self._fault_forms.values()) if x.enabled),
             hardware_seed = self.hardware_seed(),
