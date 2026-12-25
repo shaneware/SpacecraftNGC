@@ -1,5 +1,6 @@
 // State estimation: turn a SensorFrame into what the flight software believes.
-// Mirrors spacecraft_ngc/estimation.py.  Estimators see only the SensorFrame; the
+// Mirrors spacecraft_ngc/estimation.py.  Estimators see the SensorFrame and the position
+// from navigation (r_eci, where the field model is evaluated); the
 // sim_truth_* fields are read only where the Python estimator reads them (perfect
 // knowledge, and a sensor whose feedback switch is off).
 #pragma once
@@ -40,7 +41,7 @@ public:
     // uses it.  A reference member would also work, but it makes the class impossible
     // to assign, so a pointer is the usual choice.
     void init(const FswParams& p, const OnboardField& field);
-    Knowledge step(const SensorFrame& f, double dt);
+    Knowledge step(const SensorFrame& f, double dt, const Vec3& r_eci);
 
 private:
     bool use_gyro_{true}, use_mag_{true}, use_star_{true}, use_vector_{true};
@@ -56,10 +57,10 @@ private:
 class MekfEstimator {
 public:
     void init(const FswParams& p, const OnboardField& field);
-    Knowledge step(const SensorFrame& f, double dt);
+    Knowledge step(const SensorFrame& f, double dt, const Vec3& r_eci);
 
 private:
-    Knowledge run(const SensorFrame& f, double dt);
+    Knowledge run(const SensorFrame& f, double dt, const Vec3& r_eci);
 
     bool use_star_{false}, use_sun_{false}, use_mag_{false};
     double sigma_v_{0.0}, sigma_u_{0.0}, bias_var0_{0.0};

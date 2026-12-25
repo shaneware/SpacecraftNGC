@@ -546,6 +546,10 @@ from .anomaly_quizzes import ANOMALY_QUIZZES  # noqa: E402
 
 QUIZZES.update(ANOMALY_QUIZZES)
 
+from .navigation_quizzes import NAVIGATION_QUIZZES  # noqa: E402
+
+QUIZZES.update(NAVIGATION_QUIZZES)
+
 
 def get_quiz_for_topic(topic_key: str) -> list[dict]:
     """Return list of quiz question dicts for the given topic."""

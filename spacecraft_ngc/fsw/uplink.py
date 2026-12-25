@@ -121,6 +121,7 @@ def fsw_params(cfg) -> FswParams:
     p.rod_axes[:3 * len(rods)] = cfg.magnetorquers.axes.ravel()
     p.rod_m_max[:len(rods)] = [rod.m_max for rod in rods]
     _estimator(p, cfg.estimator, cfg)
+    _navigation(p, cfg)
     _control(p, cfg.control, cfg)
     _layout(p, cfg)
     if cfg.modes is not None:
@@ -133,6 +134,33 @@ def fsw_params(cfg) -> FswParams:
             raise ValueError(f'The uploaded calibration ({cfg.calibration.source or "unnamed"}) is not finite '
                              'or makes a sensor singular.')
     return p
+
+
+def _navigation(p: FswParams, cfg):
+    """The navigation filter's tuning, from the receiver's datasheet, and the uploaded state vector:
+    the true starting orbit plus the launch provider's error (NavConfig.prior_error_*)."""
+    from ..physics.orbit import elements_to_eci
+    from .messages import NavKind
+    nav = cfg.navigation
+    p.nav_kind = NavKind.TRUTH if nav.kind == 'truth' else NavKind.GNSS_EKF
+    r0, v0 = elements_to_eci(cfg.orbital_elements)
+    p.nav_r0 = np.asarray(r0, float) + np.asarray(nav.prior_error_m, float)
+    p.nav_v0 = np.asarray(v0, float) + np.asarray(nav.prior_error_mps, float)
+    p.nav_sigma_r0, p.nav_sigma_v0 = nav.sigma_r0_m, nav.sigma_v0_mps
+    rx = next((s for s in cfg.sensors if s.kind == 'gnss' and s.enabled), None)
+    # The receiver's position error has a white part and a slow part correlated over minutes.
+    # The slow part is a filter state (nav_sigma_b, nav_tau_b): treated as white noise, ten
+    # fixes would look ten times better than one, and the filter would believe it knew the
+    # position to centimetres.
+    if rx is not None:
+        p.nav_sigma_r, p.nav_sigma_v = rx.white_sigma_m, rx.velocity_sigma_mps
+        p.nav_sigma_b, p.nav_tau_b, p.nav_pdop_ref = rx.corr_sigma_m, rx.corr_time_s, rx.pdop_full_sky
+    else:
+        p.nav_sigma_r, p.nav_sigma_v, p.nav_sigma_b, p.nav_tau_b, p.nav_pdop_ref = 10.0, 0.1, 10.0, 600.0, 1.5
+    p.nav_sigma_r *= nav.meas_inflation
+    p.nav_sigma_v *= nav.meas_inflation
+    p.nav_accel_noise, p.nav_gate = nav.accel_noise, nav.gate
+    p.nav_fix_timeout, p.nav_reset_fixes = nav.fix_timeout_s, int(nav.reset_fixes)
 
 
 def _unit(v) -> np.ndarray:

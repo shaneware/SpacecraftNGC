@@ -25,6 +25,12 @@ from dataclasses import dataclass, field
 # ---------------------------------------------------------------------------
 MU_EARTH  = 3.986004418e14   # gravitational parameter (m³/s²)
 R_EARTH   = 6.3781e6         # mean equatorial radius (m)
+# Earth's oblateness: the second zonal harmonic of the gravity field (EGM96 / WGS-84), and
+# the reference radius it is defined with.  The equatorial bulge pulls an inclined orbit's
+# plane round: at 500 km and 97.4° the node moves east about 1° a day, which is exactly
+# what makes the orbit sun-synchronous.
+J2_EARTH   = 1.08262668e-3
+R_J2       = 6378137.0       # m
 OMEGA_EARTH = 7.2921150e-5   # Earth rotation rate (rad/s)
 
 
@@ -140,6 +146,25 @@ def eci_to_elements(r_eci: np.ndarray, v_eci: np.ndarray) -> dict:
         'altitude_km': (sma - R_EARTH) / 1000.0,
         'period_s': 2 * np.pi * np.sqrt(sma**3 / MU_EARTH),
     }
+
+
+def accel_j2(r: np.ndarray) -> np.ndarray:
+    """Acceleration from J2 (m/s²), ECI with z along Earth's spin axis.
+
+        a = −(3/2) J2 μ Re² / r⁵ · [x(1 − 5z²/r²), y(1 − 5z²/r²), z(3 − 5z²/r²)]
+
+    About 0.012 m/s² at 500 km: a thousandth of the central term, but enough to move a
+    two-body prediction tens of kilometres in an hour."""
+    x, y, z = r
+    r2 = x * x + y * y + z * z
+    s = 5.0 * z * z / r2
+    k = -1.5 * J2_EARTH * MU_EARTH * R_J2 * R_J2 / (r2 * r2 * np.sqrt(r2))
+    return k * np.array([x * (1.0 - s), y * (1.0 - s), z * (3.0 - s)])
+
+
+def accel_gravity(r: np.ndarray) -> np.ndarray:
+    """Central term plus J2 (m/s²): the truth's gravity."""
+    return -(MU_EARTH / np.linalg.norm(r) ** 3) * r + accel_j2(r)
 
 
 # ---------------------------------------------------------------------------

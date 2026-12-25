@@ -67,6 +67,8 @@ from .messages import (EVENTS, UNITS, ActuatorCommand, AdcsMode as M, CommandSta
                        GroundCommand, KnowledgeSource as Src, Monitor, Opcode, Reason as R, SensorFrame,
                        SystemMode as S, Telemetry, Unit)
 from .modes import ALLOWED, ENTRY, POINTING_MODES, WHEEL_MODES
+from .navigation import Navigator
+from .runtime import fill_navigation
 from .uplink import gains_from_params
 
 RATE_FILTER_S = 20.0             # magnetometer rate estimate: low-pass time constant
@@ -90,6 +92,8 @@ class ModeFsw:
         self.cfg, self.p = cfg, p
         self.dt = p.dt
         self.estimate = cfg.estimator.start(cfg)
+        self.navigate = Navigator(p)
+        self.nav = None                      # this step's navigation solution
         self.perfect = isinstance(cfg.estimator, PerfectKnowledge)
         self.field = None if self.perfect else field_model(cfg.estimator.reference_field, cfg.epoch_jd)
         self.L = g.Layout(p)
@@ -242,7 +246,7 @@ class ModeFsw:
             lat, lon, alt, dur = np.radians(c.arg[0]), np.radians(c.arg[1]), c.arg[2], c.arg[3]
             t_start = (c.exec_time if c.exec_time != 0.0 else t) + p.imaging_lead
             t_mid = t_start + 0.5 * dur
-            r_mid, v_mid = g.predict(f.gnss_r, f.gnss_v, t_mid - t)
+            r_mid, v_mid = g.predict(self.nav.r, self.nav.v, t_mid - t)
             site = g.site_eci(lat, lon, alt, t_mid, p.epoch_jd)
             roll = g.strip_roll(r_mid, v_mid, site)
             if abs(roll) > p.max_off_nadir:                  # the imaging off-nadir angle sets the GSD
@@ -299,8 +303,11 @@ class ModeFsw:
                 setattr(f, f'{slot}_valid', False)
                 setattr(f, f'{slot}_fresh', False)
 
-        # 2. estimate
-        know = self.estimate(f, dt)
+        # 2. navigate, then estimate the attitude: the field model needs the position.
+        # Navigation reads the raw GNSS fix; its events come first, as in the C++.
+        nav = self.nav = self.navigate.step(frame)
+        self.events.extend(self.navigate.events)
+        know = self.estimate(f, dt, nav.r)
         self.imu_ok = bool(f.imu_valid)
         attitude_known = know.q_source != Src.INITIALIZED_FROM_TRUTH
         if self.entry_pending:                     # boot: start the first mode from the first estimate
@@ -313,7 +320,7 @@ class ModeFsw:
         B, B_src = know.B_body, know.B_source
         if self.failed[Unit.MAGNETOMETER] and not self.perfect:
             if attitude_known:
-                B, B_src = quat_rotate_inv(know.q, self.field(f.gnss_r, t)), Src.MODEL_FIELD
+                B, B_src = quat_rotate_inv(know.q, self.field(nav.r, t)), Src.MODEL_FIELD
             else:
                 B, B_src = np.zeros(3), Src.MODEL_FIELD
         sun_body = f.css_s if f.css_valid else f.sun_s if f.sun_valid else None
@@ -332,7 +339,7 @@ class ModeFsw:
 
         # Keep-out margins at the estimated attitude
         sun_eci = sun_vector_eci(t, p.epoch_jd)
-        star_sun, star_earth, _ = g.keep_out_margins(self.L, know.q, f.gnss_r, sun_eci)
+        star_sun, star_earth, _ = g.keep_out_margins(self.L, know.q, nav.r, sun_eci)
         pointing = self.adcs in POINTING_MODES and attitude_known
         star_clear = (pointing and self.L.has_star and star_sun > STAR_CLEAR_MARGIN and star_earth > STAR_CLEAR_MARGIN
                       and np.linalg.norm(know.omega) <= p.slew_rate)
@@ -342,7 +349,7 @@ class ModeFsw:
         if p.fdir_enabled:
             field_norm = None
             if self.field is not None and frame.mag_fresh and frame.mag_valid and not self.failed[Unit.MAGNETOMETER]:
-                field_norm = float(np.linalg.norm(self.field(frame.gnss_r, t)))
+                field_norm = float(np.linalg.norm(self.field(nav.r, t)))
             trips = self.fdir.update(frame, dt, self.failed, pointing, float(np.linalg.norm(know.omega)),
                                      self.pointing_error, star_clear, self.u_prev, self.h_prev, self.rod_prev,
                                      field_norm)
@@ -423,12 +430,12 @@ class ModeFsw:
             cmd = self.law_calibration(inputs) if attitude_known else ActuatorCommand()
             self.pointing_error = 0.0
         elif self.adcs in POINTING_MODES:
-            q_tgt, w_tgt = self._target_and_rate(self.adcs, t, f.gnss_r, f.gnss_v)
+            q_tgt, w_tgt = self._target_and_rate(self.adcs, t, nav.r, nav.v)
             q_ref, w_ref, w_dot = self.slew.step(q_tgt, w_tgt, dt)
             self.pointing_error = _angle_q(q_ref, know.q)
             if attitude_known:
                 cmd = self.law_pointing(ControlInputs(know.q, know.omega, B, h_body, dt, q_ref, w_ref, w_dot, sun_body,
-                                                      np.asarray(f.gnss_r, float)))
+                                                      nav.r))
                 tau_int, tau_ff = self.law_pointing.tau_int, self.law_pointing.tau_ff
 
         # allocation
@@ -464,6 +471,5 @@ class ModeFsw:
         tlm.unit_failed = self.failed.copy()
         tlm.wheel_drag[:n] = self.fdir.drag
         tlm.cmd_last_seq, tlm.cmd_last_status, tlm.queue_depth = self.cmd_seq, self.cmd_status, len(self.queue)
-        for i, (kind, arg, detail) in enumerate(self.events[:EVENTS]):
-            tlm.event_kind[i], tlm.event_arg[i], tlm.event_detail[i] = kind, arg, detail
+        fill_navigation(tlm, nav, self.events[:EVENTS])
         return cmd, tlm

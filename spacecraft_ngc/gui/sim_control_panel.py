@@ -14,6 +14,7 @@ from ..analysis.base import ANALYSIS_GROUPS
 from ..buses import apply_preset
 from ..catalog import DATASHEETS
 from ..comms.cdh import CdhConfig
+from ..fsw.navigation import NavConfig
 from ..comms.link import RadioLink
 from ..control.laws import CONTROL_LAWS
 from ..estimation import ESTIMATORS
@@ -279,6 +280,10 @@ class SimControlPanel(ttk.Frame):
         ttk.Label(f, text="Bus CG offset and residual dipole are on the Spacecraft tab.",
                   font=('Helvetica', 7)).grid(row=20 + len(DISTURBANCES), column=0, columnspan=2, sticky='w')
 
+        row = 21 + len(DISTURBANCES)
+        _separator(f, row)
+        _heading(f, "Onboard Navigation (the receiver is on the Sensors tab)", row + 1)
+        self._nav_form = ParamForm(f, NavConfig, row=row + 2)
         f.columnconfigure(1, weight=1)
 
     def _fsw_rate(self):
@@ -616,6 +621,7 @@ class SimControlPanel(ttk.Frame):
             solar_panel_normals = solar_panel_normals,
             power         = self._power_form.value(),
             cdh           = replace(self._cdh_form.value(), link=self._link_form.value()),
+            navigation    = self._nav_form.value(),
             payload       = self.payload,
             faults        = tuple(x for x in (form.value() for form in self._fault_forms.values()) if x.enabled),
             hardware_seed = self.hardware_seed(),

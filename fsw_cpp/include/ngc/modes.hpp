@@ -23,6 +23,7 @@
 #include "ngc/geomagnetic.hpp"
 #include "ngc/guidance.hpp"
 #include "ngc/messages.hpp"
+#include "ngc/navigation.hpp"
 
 namespace ngc {
 
@@ -61,10 +62,11 @@ public:
     void init(const FswParams& p, const OnboardField& field);
     // Hide isolated units' data from the estimator.
     void mask(SensorFrame& f) const;
-    // raw: the frame as received; f: after mask(); k: the estimate from f.  Fills the
-    // actuator command and every telemetry field the estimator does not.
-    void step(const SensorFrame& raw, const SensorFrame& f, const Knowledge& k, const GroundCommand& command,
-              ActuatorCommand& out, Telemetry& tlm);
+    // raw: the frame as received; f: after mask(); k: the estimate from f; nav: this step's
+    // orbit and the navigator's events.  Fills the actuator command and every telemetry
+    // field the estimator and navigator do not.
+    void step(const SensorFrame& raw, const SensorFrame& f, const Knowledge& k, const Navigator& navigator,
+              const NavSolution& nav, const GroundCommand& command, ActuatorCommand& out, Telemetry& tlm);
 
 private:
     void start_laws(bool keep_pointing = false);
@@ -84,6 +86,7 @@ private:
     const FswParams* p_{nullptr};
     const OnboardField* field_{nullptr};
     bool perfect_{false};
+    NavSolution nav_{};      // this step's position and velocity, for every use of the orbit
     GuidanceLayout layout_;
     Actuators act_;
     Mat3 I_{Mat3::Identity()};

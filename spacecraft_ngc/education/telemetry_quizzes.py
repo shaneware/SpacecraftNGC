@@ -83,10 +83,10 @@ TELEMETRY_QUIZZES: dict[str, list[dict]] = {
     ],
     "data_budget": [
         {
-            "text": "RefSat-6 records 31 B/s and plays back 706 B/s in contact.  Roughly how much contact above 10° per day is needed to keep up?",
-            "options": ["A) 6 minutes", "B) 1 hour", "C) 3.6 hours", "D) 24 hours"],
+            "text": "RefSat-6 records 36 B/s and plays back 660 B/s in contact.  Roughly how much contact above 10° per day is needed to keep up?",
+            "options": ["A) 6 minutes", "B) 1.3 hours", "C) 5 hours", "D) 24 hours"],
             "answer": 1,
-            "explanation": "31 × 86,400 = 2.7 MB a day; 2.7 MB / 706 B/s ≈ 3,800 s, about an hour.  The stations give about 1.7 times that.",
+            "explanation": "36 × 86,400 = 3.1 MB a day; 3.1 MB / 660 B/s ≈ 4,700 s, about 1.3 hours.  The stations give about 1.4 times that.",
             "difficulty": "intermediate",
         },
         {
@@ -98,7 +98,7 @@ TELEMETRY_QUIZZES: dict[str, list[dict]] = {
             "difficulty": "beginner",
         },
         {
-            "text": "The longest gap between contacts records 331 KiB, but the largest backlog is 670 KiB.  Why?",
+            "text": "The longest gap between contacts records 374 KiB, but the largest backlog is 769 KiB.  Why?",
             "options": ["A) A modelling error", "B) Low passes too short to play back let data pile up across several gaps",
                         "C) Events are large", "D) The recorder compresses data"],
             "answer": 1,
@@ -170,7 +170,7 @@ TELEMETRY_QUIZZES: dict[str, list[dict]] = {
             "difficulty": "intermediate",
         },
         {
-            "text": "Each pair is off by 11.7 ms (1σ), yet packets are dated within 0.43 ms (3σ).  How?",
+            "text": "Each pair is off by 11.5 ms (1σ), yet packets are dated within 0.28 ms (3σ).  How?",
             "options": ["A) The jitter cancels in each packet", "B) The fitted line averages thousands of pairs",
                         "C) The clock is perfect", "D) The ground uses GNSS"],
             "answer": 1,

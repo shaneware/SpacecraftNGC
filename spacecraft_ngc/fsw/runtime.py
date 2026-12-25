@@ -8,6 +8,7 @@ import numpy as np
 from ..control.laws import ControlInputs
 from ..control.pointing import PointingController
 from . import allocation, calibration
+from .navigation import Navigator
 from .messages import ActuatorCommand, GroundCommand, SensorFrame, Telemetry
 
 
@@ -27,6 +28,14 @@ class FswTarget(Protocol):
     def close(self) -> None: ...          # release the target (a C++ process); called once after the run
 
 
+def fill_navigation(tlm: Telemetry, nav, events: list):
+    """The navigation solution and its events, into Telemetry (both flight softwares)."""
+    tlm.r_est, tlm.v_est, tlm.nav_source, tlm.nav_sigma = nav.r, nav.v, nav.source, nav.sigma
+    tlm.nav_nis, tlm.nav_fix_age, tlm.nav_rejected = nav.nis, nav.fix_age, nav.rejected
+    for i, (kind, arg, detail) in enumerate(events[:len(tlm.event_kind)]):
+        tlm.event_kind[i], tlm.event_arg[i], tlm.event_detail[i] = kind, arg, detail
+
+
 def python_fsw(cfg):
     """The Python flight software for a run: the mode manager when modes are on, else the one law."""
     from .uplink import fsw_params              # here: uplink imports the estimators
@@ -42,6 +51,7 @@ class PythonFsw:
 
     def __init__(self, cfg, p):
         self.estimate = cfg.estimator.start(cfg)
+        self.navigate = Navigator(p)
         self.control = cfg.control.start(cfg)
         n, k = p.n_wheels, p.n_rods
         self.wheel_axes = p.wheel_axes[:3 * n].reshape(n, 3).T      # 3 × n spin axes
@@ -55,12 +65,13 @@ class PythonFsw:
     def step(self, frame: SensorFrame, command: GroundCommand) -> tuple[ActuatorCommand, Telemetry]:
         frame = SensorFrame.unpack(frame.pack())          # a copy: the caller's frame stays raw
         calibration.apply(frame, self.p)
-        know = self.estimate(frame, self.dt)
+        nav = self.navigate.step(frame)
+        know = self.estimate(frame, self.dt, nav.r)
         n = frame.n_wheels
         h_body = self.wheel_axes @ frame.wheel_h[:n] if n else np.zeros(3)
         sun = frame.css_s if frame.css_valid else frame.sun_s if frame.sun_valid else None
         cmd = self.control(ControlInputs(know.q, know.omega, know.B_body, h_body, self.dt, command.q_target,
-                                         sun_body=sun, r_eci=np.asarray(frame.gnss_r, float)))
+                                         sun_body=sun, r_eci=nav.r))
         cmd.rod_dipole[:len(self.rod_m_max)] = allocation.rod_dipoles(self.rod_axes, self.rod_m_max, cmd.dipole)
         cmd.wheel_motor_torque[:n] = allocation.wheel_motor_torques(self.wheel_axes, self.wheel_healthy,
                                                                      cmd.wheel_torque, self.wheel_tau_max)
@@ -72,6 +83,7 @@ class PythonFsw:
             tlm.has_cov, tlm.cov = True, know.P[_UPPER]
         if isinstance(self.control, PointingController):
             tlm.tau_int, tlm.tau_ff = self.control.tau_int, self.control.tau_ff
+        fill_navigation(tlm, nav, self.navigate.events)
         return cmd, tlm
 
 

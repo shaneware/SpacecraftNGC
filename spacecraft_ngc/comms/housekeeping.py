@@ -178,6 +178,17 @@ def packet_set(n_wheels: int, n_rods: int) -> tuple:
             F('star_q', '', 'f', 'star_q', 4, desc='star-tracker attitude, body to ECI'),
         )),
         PacketDef(0x14, 'ADCS_ACTUATORS', 'Wheels and torque rods', actuators),
+        PacketDef(0x15, 'NAV', 'Navigation and time', (
+            F('nav_source', '', 'B', 'tlm.nav_source', desc='KnowledgeSource of the orbit (NAV_GNSS, NAV_PROPAGATED…)'),
+            F('sats', '', 'B', 'frame.gnss_sats', desc='satellites in the last fix (0: no fix)'),
+            F('pdop', '', 'H', 'gnss_pdop', lsb=0.01, desc='position dilution of precision of the last fix'),
+            F('fix_age', 's', 'H', 'tlm.nav_fix_age', lsb=1.0, desc='time since navigation last used a fix'),
+            F('rejected', '', 'B', 'tlm.nav_rejected', desc='fixes rejected in a row by the innovation gate'),
+            F('sigma_r', 'm', 'H', 'nav_sigma_r3', lsb=0.1, desc='3σ position uncertainty the filter reports'),
+            F('r_est', 'km', 'f', 'tlm.r_est', 3, 1e-3, desc='onboard position, ECI (float32: 0.5 m steps)'),
+            F('time_state', '', 'B', 'time_state', desc='time service: 0 free running, 1 locked, 2 holdover'),
+            F('pps_offset', 'ns', 'f', 'pps_offset', scale=1e9, desc='clock minus the last GNSS pulse, as measured'),
+        )),
         PacketDef(0x20, 'EPS', 'Power', (
             F('soc', '', 'H', 'soc', lsb=1.0 / 65534.0, desc='battery state of charge'),
             F('array_W', 'W', 'H', 'p_in', lsb=0.01, desc='solar array power'),

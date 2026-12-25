@@ -194,6 +194,15 @@ def trends(result) -> list[Trend]:
                          'trend only: a step marks a bias jump; the MEKF follows it'))
     t, nis = _series(arch, 'ADCS_ESTIMATOR', 'nis')
     out.append(Trend('NIS', '', t, nis, Limit(), 'trend only: bursts mark measurements the filter did not expect'))
+    t, sig = _series(arch, 'NAV', 'sigma_r')
+    if len(t):
+        # NAV-001 asks for 10 m with fixes, NAV-002 for 100 m through a one-orbit outage
+        out.append(Trend('navigation 3σ', 'm', t, sig, Limit(yellow=(-INF, 10.0), red=(-INF, 100.0)),
+                         'the filter\'s own 3σ: above 10 m it is propagating (NAV-001), above 100 m an outage '
+                         'has lasted longer than NAV-002 allows'))
+        t, sats = _series(arch, 'NAV', 'sats')
+        out.append(Trend('GNSS satellites', '', t, sats, Limit(yellow=(6.0, INF), red=(4.0, INF)),
+                         'below 4 there is no fix; few satellites mean poor geometry (high PDOP)'))
     return out
 
 

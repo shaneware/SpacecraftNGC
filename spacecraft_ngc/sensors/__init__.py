@@ -11,11 +11,12 @@ import numpy as np
 from ..catalog import products_of
 from ..physics.magnetorquer import FACE_NORMALS
 from .base import Mount, Reading, Sensor, SensorRun, Truth
+from .gnss import GnssReceiver
 from .imu import IMU
 from .magnetometer import Magnetometer
 from .optical import CoarseSunSensors, StarTracker, SunSensor
 
-SENSOR_TYPES: tuple[type[Sensor], ...] = (IMU, Magnetometer, StarTracker, SunSensor, CoarseSunSensors)
+SENSOR_TYPES: tuple[type[Sensor], ...] = (IMU, Magnetometer, StarTracker, SunSensor, CoarseSunSensors, GnssReceiver)
 
 
 def face_mount(face: str, lengths: tuple) -> Mount:
@@ -27,7 +28,8 @@ def face_mount(face: str, lengths: tuple) -> Mount:
 
 def default_sensors(lengths=(0.24, 0.10, 0.34)) -> tuple:
     """
-    The starting suite: IMU off-center inside the bus, a magnetometer, a sun sensor and a star tracker.
+    The starting suite: IMU off-center inside the bus, a magnetometer, a sun sensor, a star tracker
+    and a GNSS receiver with its patch antenna on +Z.
 
     At the J2000 default epoch the Sun is near ECI −Y.  The sun sensor faces −Y
     and the star tracker faces away from the Sun (+Y), so both work while the bus
@@ -40,6 +42,7 @@ def default_sensors(lengths=(0.24, 0.10, 0.34)) -> tuple:
                                     Mount('Internal (near -Y face)', (0.0, -0.03, 0.0), (0.0, -1.0, 0.0))),
         SunSensor.from_datasheet('NewSpace Systems NFSS-411', face_mount('-Y', lengths)),
         StarTracker.from_datasheet('Blue Canyon Technologies NST', face_mount('+Y', lengths)),
+        GnssReceiver.from_datasheet('NovAtel OEM719 (space-licensed firmware)', face_mount('+Z', lengths)),
     )
 
 
@@ -51,6 +54,6 @@ def ideal_sensors() -> tuple:
     )
 
 
-__all__ = ['IMU', 'Magnetometer', 'StarTracker', 'SunSensor', 'CoarseSunSensors', 'Sensor', 'SensorRun', 'Mount',
+__all__ = ['GnssReceiver', 'IMU', 'Magnetometer', 'StarTracker', 'SunSensor', 'CoarseSunSensors', 'Sensor', 'SensorRun', 'Mount',
            'Reading', 'Truth', 'SENSOR_TYPES', 'face_mount', 'default_sensors', 'ideal_sensors',
            'products_of']

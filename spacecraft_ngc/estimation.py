@@ -65,8 +65,9 @@ class Knowledge:
     nis_dof: int = 0
 
 
-# step(frame, dt) -> Knowledge
-EstimatorStep = Callable[[SensorFrame, float], Knowledge]
+# step(frame, dt, r_eci) -> Knowledge.  r_eci is the navigation solution's position: the
+# onboard field model is evaluated there, never at the true position.
+EstimatorStep = Callable[[SensorFrame, float, np.ndarray], Knowledge]
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ class PerfectKnowledge(Estimator):
     label = 'Perfect knowledge (no sensor feedback)'
 
     def start(self, cfg) -> EstimatorStep:
-        return lambda f, dt: Knowledge(f.sim_truth_q, f.sim_truth_omega, f.sim_truth_B)
+        return lambda f, dt, r: Knowledge(f.sim_truth_q, f.sim_truth_omega, f.sim_truth_B)
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,7 @@ class RateFromGyro(Estimator):
         epoch_jd = cfg.epoch_jd
         q_prev = [None]
 
-        def step(f: SensorFrame, dt: float) -> Knowledge:
+        def step(f: SensorFrame, dt: float, r: np.ndarray) -> Knowledge:
             if self.use_gyro and f.imu_valid:
                 omega, omega_src = f.imu_omega, Src.GYRO
             else:
@@ -124,7 +125,7 @@ class RateFromGyro(Estimator):
             elif self.use_star_tracker and f.star_fresh and f.star_valid:
                 q, q_src = f.star_q, Src.STAR_TRACKER
             elif self.use_vector_method and f.sun_fresh and f.sun_valid:
-                q = method(sun_vector_eci(f.t, epoch_jd), onboard_field(f.gnss_r, f.t), f.sun_s, B)
+                q = method(sun_vector_eci(f.t, epoch_jd), onboard_field(r, f.t), f.sun_s, B)
                 q_src = method_src
             elif q_prev[0] is not None:
                 q, q_src = quat_normalize(quat_mult(q_prev[0], small_rotation(omega * dt))), Src.DEAD_RECKONING
@@ -227,7 +228,7 @@ class MekfEstimator(Estimator):
         def unit(v):
             return v / np.linalg.norm(v)
 
-        def step(f: SensorFrame, dt: float) -> Knowledge:
+        def step(f: SensorFrame, dt: float, r: np.ndarray) -> Knowledge:
             if f.imu_valid:
                 state['omega'] = f.imu_omega.copy()
             omega_g = state['omega'] if state['omega'] is not None else np.zeros(3)
@@ -244,7 +245,7 @@ class MekfEstimator(Estimator):
                 if star_ok:
                     q0, P_att, src = f.star_q, R_star, Src.MEKF_STAR
                 elif sun_ok and mag_ok:
-                    q0 = quest_sun_mag(sun_vector_eci(f.t, epoch_jd), onboard_field(f.gnss_r, f.t), f.sun_s, B)
+                    q0 = quest_sun_mag(sun_vector_eci(f.t, epoch_jd), onboard_field(r, f.t), f.sun_s, B)
                     P_att, src = vector_attitude_covariance([f.sun_s, unit(B)], [sun_sigma, mag_sigma]), Src.MEKF_SUN
                 else:
                     return Knowledge(f.sim_truth_q, omega_g, B, Src.INITIALIZED_FROM_TRUTH, Src.GYRO, B_src)
@@ -258,7 +259,7 @@ class MekfEstimator(Estimator):
             kf.propagate(omega_g if omega_prev is None else omega_prev, dt)
             nis, dof, src = 0.0, 0, Src.MEKF_GYRO
             if mag_ok:
-                nis += kf.update_vector(unit(f.mag_B), unit(onboard_field(f.gnss_r, f.t)), R_mag)
+                nis += kf.update_vector(unit(f.mag_B), unit(onboard_field(r, f.t)), R_mag)
                 dof, src = dof + 2, Src.MEKF_MAG
             if sun_ok:
                 nis += kf.update_vector(unit(f.sun_s), sun_vector_eci(f.t, epoch_jd), R_sun)
@@ -269,8 +270,8 @@ class MekfEstimator(Estimator):
             return Knowledge(kf.q.copy(), omega_g - kf.b, B, src, Src.GYRO_BIAS_REMOVED, B_src,
                              kf.b.copy(), kf.P.copy(), nis, dof)
 
-        def stepper(f: SensorFrame, dt: float) -> Knowledge:
-            know = step(f, dt)
+        def stepper(f: SensorFrame, dt: float, r: np.ndarray) -> Knowledge:
+            know = step(f, dt, r)
             state['omega_prev'] = state['omega']           # held over the next step, as the actuators are
             return know
 

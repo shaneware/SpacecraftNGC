@@ -19,7 +19,8 @@ import numpy as np
 
 from .physics.magnetorquer import MagnetorquerAssembly, default_rods
 from .physics.reaction_wheel import WheelAssembly, default_wheels
-from .sensors import CoarseSunSensors, IMU, Magnetometer, Mount, StarTracker, SunSensor, default_sensors, face_mount
+from .sensors import (CoarseSunSensors, GnssReceiver, IMU, Magnetometer, Mount, StarTracker, SunSensor,
+                      default_sensors, face_mount)
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,8 @@ def refsat_layout(lengths) -> Layout:
       • coarse sun sensors on every face, fine sun sensor on +Y beside the array;
       • imager on −Z: in nadir pointing +Z is at zenith;
       • star tracker on +Z, canted 40° toward −Y: 140° from nadir, so 72° clear of the Earth
-        limb at 500 km, and away from the Sun when yaw puts the array sunward.
+        limb at 500 km, and away from the Sun when yaw puts the array sunward;
+      • GNSS patch antenna on +Z, at the zenith while the imager looks at nadir.
     """
     c = np.radians(STAR_CANT_DEG)
     half_z = lengths[2] / 2.0
@@ -80,10 +82,11 @@ def refsat_layout(lengths) -> Layout:
         StarTracker.from_datasheet('Blue Canyon Technologies NST', star_mount),
         CoarseSunSensors.from_datasheet('Generic coarse sun sensors (one per face)',
                                         Mount('One photodiode per face', (0.0, 0.0, 0.0), (0.0, 1.0, 0.0))),
+        GnssReceiver.from_datasheet('NovAtel OEM719 (space-licensed firmware)', face_mount('+Z', lengths)),
     )
     return Layout('RefSat-6 flight layout',
                   'Array, fine sun sensor on +Y; coarse sun sensors on every face; imager on −Z; '
-                  'star tracker on +Z canted 40° toward −Y.',
+                  'star tracker on +Z canted 40° toward −Y; GNSS antenna on +Z.',
                   sensors, ((0.0, 1.0, 0.0),), Payload(),
                   rods=tuple(default_rods(tuple(lengths))), wheels=tuple(default_wheels()))
 

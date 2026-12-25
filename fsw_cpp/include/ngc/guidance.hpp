@@ -21,6 +21,7 @@ namespace ngc {
 constexpr double kMuEarth = 3.986004418e14;     // m³/s²
 constexpr double kEarthRadius = 6378137.0;      // m, spherical Earth (as ops/ground.py)
 constexpr double kEarthRate = 7.2921150e-5;     // rad/s, sidereal
+constexpr double kJ2 = 1.08262668e-3;           // Earth's oblateness, defined with kEarthRadius
 constexpr double kLinearZone = 4.0;             // s, T in the speed rule
 constexpr double kTargetRateStep = 1.0;         // s, finite difference for a moving target's rate
 
@@ -47,8 +48,11 @@ Quat two_vector_attitude(const Vec3& b1, const Vec3& e1, const Vec3& b2, const V
 Vec3 site_eci(double lat, double lon, double alt, double t, double epoch_jd);
 
 Vec3 accel_two_body(const Vec3& r);
+// Oblateness acceleration (ECI, z along the spin axis), and the central term plus it.
+Vec3 accel_j2(const Vec3& r);
+Vec3 accel_gravity(const Vec3& r);
 
-// Position and velocity dt seconds ahead: two-body RK4 in steps of at most 10 s.
+// Position and velocity dt seconds ahead: RK4 under gravity with J2, steps of at most 10 s.
 void predict(Vec3& r, Vec3& v, double dt);
 
 Quat sun_point(const GuidanceLayout& L, const Vec3& r, const Vec3& sun);

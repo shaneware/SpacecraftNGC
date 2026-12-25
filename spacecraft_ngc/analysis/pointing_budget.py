@@ -59,9 +59,10 @@ ALLOCATIONS = {
     'alignment_deg': (0.005, 'payload-to-star-tracker alignment after on-orbit calibration against ground '
                              'control points during commissioning'),
     'thermal_deg': (0.003, 'orbital thermal distortion between the star tracker and imager mounts'),
-    'timing_s': (1e-3, 'image time-tag error against GNSS time; moves the image along the track'),
-    'gnss_m': (10.0, 'GNSS position error, class-typical for CubeSat receivers (the simulation gives the '
-                     'flight software true position)'),
+    'timing_s': (1e-3, 'image time-tag error: on-board time through a one-orbit GNSS outage (CDH-004); far '
+                       'less while locked to GNSS.  Moves the image along the track'),
+    'gnss_m': (10.0, 'onboard navigation position error with GNSS fixes (NAV-001, verified by its own check: '
+                     'one 2-minute strip cannot sample the receiver error, which changes over 10 minutes)'),
     'terrain_m': (30.0, 'terrain height error of the elevation model used to map each pixel'),
 }
 

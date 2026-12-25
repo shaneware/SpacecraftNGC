@@ -20,6 +20,7 @@
 #include "ngc/geomagnetic.hpp"
 #include "ngc/messages.hpp"
 #include "ngc/modes.hpp"
+#include "ngc/navigation.hpp"
 
 namespace ngc {
 
@@ -43,14 +44,15 @@ public:
               Telemetry& telemetry);
 
 private:
-    Knowledge estimate(const SensorFrame& frame);
+    Knowledge estimate(const SensorFrame& frame, const Vec3& r_eci);
     void step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
-                     ActuatorCommand& actuators, Telemetry& telemetry);
+                     const NavSolution& nav, ActuatorCommand& actuators, Telemetry& telemetry);
 
     FswParams params_{};
     OnboardField field_;
     RateFromGyro rate_from_gyro_;
     MekfEstimator mekf_;
+    Navigator navigator_;
     Controller controller_;
     Actuators actuators_;
     ModeManager modes_;   // holds pointers to params_ and field_: another reason Fsw is not copyable

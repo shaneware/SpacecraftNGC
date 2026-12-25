@@ -116,11 +116,15 @@ TEST(Guidance, StripRollsTheBoresightAcrossTheTrack) {
     EXPECT_NEAR(quat_rotate(q2, L.track).dot(quat_rotate(q, L.track)), -1.0, 1e-12);
 }
 
-TEST(Guidance, PredictKeepsACircularOrbitCircular) {
+TEST(Guidance, PredictKeepsAnEquatorialCircleCircular) {
+    // On the equator J2 pulls straight inward, adding 1.5·J2·(Re/a)² to gravity, so a circle
+    // needs v² = a·g with the stronger g, and closes after 2πa/v.  An inclined orbit has no
+    // such closed form: J2 turns its plane.
     const double a = 6.878e6;
-    Vec3 r(a, 0, 0), v(0, std::sqrt(kMuEarth / a), 0);
-    const double period = 2 * kPi * std::sqrt(a * a * a / kMuEarth);
-    predict(r, v, period);
+    const double g = kMuEarth / (a * a) * (1.0 + 1.5 * kJ2 * kEarthRadius * kEarthRadius / (a * a));
+    const double speed = std::sqrt(g * a);
+    Vec3 r(a, 0, 0), v(0, speed, 0);
+    predict(r, v, 2 * kPi * a / speed);
     EXPECT_LT((r - Vec3(a, 0, 0)).norm(), 1.0);   // back within a metre after one orbit
 }
 

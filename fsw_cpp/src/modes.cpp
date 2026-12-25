@@ -234,7 +234,7 @@ CommandStatus ModeManager::execute(const StoredCommand& c, double t, const Senso
             const double t_start = (c.exec_time != 0.0 ? c.exec_time : t) + p.imaging_lead;
             const double t_mid = t_start + 0.5 * dur;
             // Where the spacecraft will be at mid-window: propagate the navigation state.
-            Vec3 r_mid = v3(f.gnss_r), v_mid = v3(f.gnss_v);
+            Vec3 r_mid = nav_.r, v_mid = nav_.v;
             predict(r_mid, v_mid, t_mid - t);
             const Vec3 site = site_eci(lat, lon, alt, t_mid, p.epoch_jd);
             const double roll = strip_roll(r_mid, v_mid, site);
@@ -297,8 +297,8 @@ void ModeManager::mask(SensorFrame& f) const {
     if (failed_[idx(Unit::SUN_SENSOR)]) f.sun_valid = f.sun_fresh = false;
 }
 
-void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowledge& k, const GroundCommand& command,
-                       ActuatorCommand& out, Telemetry& tlm) {
+void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowledge& k, const Navigator& navigator,
+                       const NavSolution& nav, const GroundCommand& command, ActuatorCommand& out, Telemetry& tlm) {
     const FswParams& p = *p_;
     const double dt = p.dt, t = f.t;
     n_events_ = 0;
@@ -306,7 +306,9 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     event_arg_.fill(0);
     event_detail_.fill(0);
 
-    // 2. (estimate: done by the caller)
+    // 2. (navigate and estimate: done by the caller.)  Navigation's events come first.
+    nav_ = nav;
+    for (std::size_t i = 0; i < navigator.n_events(); ++i) event(navigator.events()[i].kind, navigator.events()[i].arg);
     imu_ok_ = f.imu_valid;
     const bool attitude_known = k.q_source != KnowledgeSource::INITIALIZED_FROM_TRUTH;
     if (entry_pending_) {   // boot: start the first mode from the first estimate
@@ -321,7 +323,7 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     Vec3 B = k.B;
     KnowledgeSource B_src = k.B_source;
     if (failed_[idx(Unit::MAGNETOMETER)] && !perfect_) {
-        B = attitude_known ? quat_rotate_inv(k.q, field_->eci(v3(f.gnss_r), t)) : Vec3::Zero();
+        B = attitude_known ? quat_rotate_inv(k.q, field_->eci(nav_.r, t)) : Vec3::Zero();
         B_src = KnowledgeSource::MODEL_FIELD;
     }
     const bool has_sun = f.css_valid || f.sun_valid;
@@ -346,7 +348,7 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
     const double rate_now = rate(k);
 
     // Keep-out margins at the estimated attitude
-    const Vec3 r = v3(f.gnss_r), v = v3(f.gnss_v);
+    const Vec3 r = nav_.r, v = nav_.v;
     const Margins margins = keep_out_margins(layout_, k.q, r, sun_vector_eci(t, p.epoch_jd));
     const bool pointing = pointing_mode(adcs_) && attitude_known;
     const bool star_clear = pointing && layout_.has_star && margins.star_sun > kStarClearMargin &&
@@ -370,7 +372,7 @@ void ModeManager::step(const SensorFrame& raw, const SensorFrame& f, const Knowl
         // is the most expensive call in a step.
         if (!perfect_ && raw.mag_fresh && raw.mag_valid && !failed_[idx(Unit::MAGNETOMETER)]) {
             in.has_field_norm = true;
-            in.field_norm = field_->eci(v3(raw.gnss_r), t).norm();
+            in.field_norm = field_->eci(nav_.r, t).norm();
         }
         const Trips trips = fdir_.update(raw, dt, failed_, in);
         for (std::size_t j = 0; j < trips.count; ++j) {

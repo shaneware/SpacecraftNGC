@@ -691,6 +691,69 @@ def check_telemetry_timing() -> CheckResult:
                        f'fitted line averages them all.')
 
 
+@lru_cache(maxsize=1)
+def _navigation_run():
+    """Routine operations at nadir: half an orbit of fixes, a one-orbit GNSS outage, then fixes again."""
+    from .faults import fault
+    from .ops.phases import mission_config
+    period = orbit_period_s()
+    start, outage = 3000.0, period
+    cfg = flight_config(dt_out=10.0, faults=(fault('gnss_outage', start_s=start, duration_s=outage),))
+    cfg = replace(mission_config(cfg, 5, 5, routine=True), duration_s=start + outage + 1500.0)
+    return _run(cfg, seed=1), start, outage
+
+
+def _nav_errors(r):
+    from .fsw.messages import KnowledgeSource as K
+    err = np.linalg.norm(r.r_nav_hist - r.r_eci, axis=1)
+    sigma3 = 3.0 * np.linalg.norm(r.nav_sigma_hist[:, :3], axis=1)
+    return err, sigma3, r.nav_source_hist == K.NAV_GNSS, r.nav_source_hist == K.NAV_PROPAGATED
+
+
+def check_nav_with_fixes() -> CheckResult:
+    """NAV-001: onboard position error while navigation uses GNSS fixes, after the first 5 minutes."""
+    r, _, _ = _navigation_run()
+    err, sigma3, gnss, _ = _nav_errors(r)
+    use = gnss & (r.t > 300.0)
+    worst = _three_sigma(err[use])
+    e = r.r_nav_hist - r.r_eci
+    nees = np.sum((e / r.nav_sigma_hist[:, :3]) ** 2, axis=1)[use].mean()
+    return CheckResult(worst <= 10.0, f'{worst:.1f} m (3σ)',
+                       f'{use.sum():,} samples on GNSS over {r.t[-1] / 3600:.1f} h of routine nadir operations; the '
+                       f'filter reports {np.median(sigma3[use]):.1f} m (3σ, median).  Its NEES is {nees:.2f} '
+                       f'against 3 for an honest covariance: the error runs {np.sqrt(nees / 3):.2f}× the reported σ.  '
+                       'The uploaded prior was 700 m off.')
+
+
+def check_nav_outage() -> CheckResult:
+    """NAV-002: position error while propagating through a one-orbit outage, and whether the 3σ bounds it."""
+    r, start, outage = _navigation_run()
+    err, sigma3, _, prop = _nav_errors(r)
+    span = prop & (r.t >= start) & (r.t <= start + outage + 10.0)
+    worst, bound = float(err[span].max()), float((err[span] / sigma3[span]).max())
+    back = r.t[(r.t > start + outage) & ~prop]
+    again = (f'Fixes taken again {back[0] - start - outage:.0f} s after the outage ended.' if len(back)
+             else 'Fixes did not return.')
+    return CheckResult(worst <= 100.0 and bound <= 1.0, f'{worst:.0f} m worst; {bound:.2f} of the reported 3σ',
+                       f'Propagated with gravity and J2 for {outage / 60:.0f} min; the reported 3σ grew to '
+                       f'{sigma3[span].max():.0f} m.  {again}')
+
+
+def check_gnss_time() -> CheckResult:
+    """CDH-004: the GNSS-disciplined clock's error while locked, and its worst in holdover."""
+    from .comms.clock import TimeService
+    r, start, outage = _navigation_run()
+    e, s = r.clock_error_hist, r.clock_state_hist
+    locked = (s == TimeService.LOCKED) & (r.t > 120.0)
+    hold = s == TimeService.HOLDOVER
+    lk, ho = _three_sigma(e[locked]), float(np.abs(e[hold]).max()) if hold.any() else 0.0
+    return CheckResult(lk <= 1e-6 and ho <= 1e-3, f'{lk * 1e9:.0f} ns locked (3σ); {ho * 1e6:.0f} µs worst holdover',
+                       f'A 20 ppm crystal, swinging {flight_config().cdh.time_service.thermal_ppm} ppm with '
+                       f'temperature each orbit, steered by a {flight_config().cdh.time_service.loop_time_s:.0f} s '
+                       f'loop on the receiver\'s pulse per second; holdover lasted {hold.sum() * (r.t[1] - r.t[0]) / 60:.0f} '
+                       'min.  Ground correlation alone gives CDH-003\'s figure.')
+
+
 CHECKS: dict[str, Callable[[], CheckResult]] = {
     'detumble': check_detumble,
     'pointing_hold': check_pointing_hold,
@@ -721,6 +784,9 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     'recorder_sizing': check_recorder_sizing,
     'link_margin': check_link_margin,
     'telemetry_timing': check_telemetry_timing,
+    'nav_with_fixes': check_nav_with_fixes,
+    'nav_outage': check_nav_outage,
+    'gnss_time': check_gnss_time,
 }
 FAST_CHECKS = ('fsw_interface', 'sim_igrf', 'sim_impulse', 'loop_margins')
 

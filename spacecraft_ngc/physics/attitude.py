@@ -144,15 +144,14 @@ def full_state_eom(t: float,
     wheel_axes            → 3 × n wheel spin axes; wheel_rate(h) → ḣ (N·m per wheel)
     nongrav_accel(r, v, q) → non-gravitational acceleration, ECI (e.g. drag)
     """
-    from ..physics.orbit import MU_EARTH
+    from ..physics.orbit import accel_gravity
 
     r = state[0:3]
     v = state[3:6]
     q = quat_normalize(state[6:10])
     omega = state[10:13]
 
-    r_mag = np.linalg.norm(r)
-    a = -(MU_EARTH / r_mag**3) * r
+    a = accel_gravity(r)              # central term + J2
     if nongrav_accel is not None:
         a = a + nongrav_accel(r, v, q)
 

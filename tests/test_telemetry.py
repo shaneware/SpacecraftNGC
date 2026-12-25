@@ -6,6 +6,7 @@ then the whole chain in a flown contact.
 import os
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -79,9 +80,12 @@ class Quantization(unittest.TestCase):
         frame.mag_valid, frame.mag_B = True, np.array([21.3e-6, -4.07e-6, 33.0e-6])
         frame.wheel_h[:4] = [0.01, -0.02, 0.0301, 0.0]
         cmd.rod_dipole[:3] = [0.05, -0.1, 0.0]
+        tlm.r_est, tlm.nav_sigma[:3], tlm.nav_fix_age = np.array([6.9e6, -1.2e6, 0.3e6]), 1.0, 12.4
+        frame.gnss_valid, frame.gnss_sats, frame.gnss_pdop = True, 9, 1.84
 
         class _Cdh:
             recorder, events = Recorder(1000), 7
+            time = SimpleNamespace(state=1, offset=12.3e-9)
         snap = Onboard(tlm, frame, cmd, 4, 3, 0.731, 12.5, 9.75, [0.05, -0.1, 0.0], _Cdh)
         got = {d.name: d.unpack(d.pack(snap)) for d in defs}
         np.testing.assert_allclose(got['ADCS_ATTITUDE']['q_est'], tlm.q_est, atol=1e-7)   # float32
@@ -93,6 +97,12 @@ class Quantization(unittest.TestCase):
         np.testing.assert_allclose(got['ADCS_ACTUATORS']['wheel_h'], [10, -20, 30.1, 0], atol=0.001)
         self.assertAlmostEqual(got['EPS']['soc'], 0.731, delta=1e-5)
         self.assertTrue(np.isnan(got['ADCS_ESTIMATOR']['sigma_att']).all())   # no covariance
+        nav = got['NAV']
+        np.testing.assert_allclose(nav['r_est'], [6900.0, -1200.0, 300.0], atol=5e-4)   # km, float32: 0.5 m
+        self.assertAlmostEqual(nav['sigma_r'], 3.0 * np.sqrt(3.0), delta=0.05)          # 3σ of 1 m per axis
+        self.assertEqual((nav['sats'], nav['fix_age'], nav['time_state']), (9, 12.0, 1))
+        self.assertAlmostEqual(nav['pdop'], 1.84, delta=0.005)
+        self.assertAlmostEqual(nav['pps_offset'], 12.3, delta=1e-3)
 
 
 class Clock(unittest.TestCase):
@@ -146,6 +156,7 @@ class RecorderAndArchive(unittest.TestCase):
 
         class _Cdh:
             recorder, events = Recorder(1000), 0
+            time = SimpleNamespace(state=0, offset=np.nan)
         snap = Onboard(tlm, SensorFrame(), ActuatorCommand(), 4, 3, 0.5, 0.0, 0.0, [0, 0, 0], _Cdh)
         for seq in (0, 1, 4, 5):                               # 2 and 3 lost
             arch.receive(ccsds.encode(status.apid, seq, 100.0 + seq, status.pack(snap)), 100.0 + seq, 5e5)

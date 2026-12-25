@@ -95,19 +95,37 @@ def site_eci(lat: float, lon: float, alt: float, t: float, epoch_jd: float) -> n
     return r * np.array([np.cos(lat) * np.cos(ang), np.cos(lat) * np.sin(ang), np.sin(lat)])
 
 
+J2_EARTH = 1.08262668e-3
+
+
 def accel_two_body(r: np.ndarray) -> np.ndarray:
     return -MU_EARTH / np.linalg.norm(r) ** 3 * r
 
 
+def accel_j2(r: np.ndarray) -> np.ndarray:
+    """Oblateness (J2) acceleration, ECI (see physics/orbit.py).  The flight software keeps its
+    own copy of the constants and formula, as the C++ does."""
+    x, y, z = r
+    r2 = x * x + y * y + z * z
+    s = 5.0 * z * z / r2
+    k = -1.5 * J2_EARTH * MU_EARTH * R_EARTH_M * R_EARTH_M / (r2 * r2 * np.sqrt(r2))
+    return k * np.array([x * (1.0 - s), y * (1.0 - s), z * (3.0 - s)])
+
+
+def accel_gravity(r: np.ndarray) -> np.ndarray:
+    return accel_two_body(r) + accel_j2(r)
+
+
 def predict(r: np.ndarray, v: np.ndarray, dt: float, h: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
-    """Two-body position and velocity dt seconds ahead (RK4, steps of at most h seconds)."""
+    """Position and velocity dt seconds ahead under gravity with J2 (RK4, steps of at most h
+    seconds).  Drag is left out: at 500 km it moves the orbit metres per orbit, J2 kilometres."""
     n = max(1, int(np.ceil(abs(dt) / h)))
     step = dt / n
     for _ in range(n):
-        k1r, k1v = v, accel_two_body(r)
-        k2r, k2v = v + 0.5 * step * k1v, accel_two_body(r + 0.5 * step * k1r)
-        k3r, k3v = v + 0.5 * step * k2v, accel_two_body(r + 0.5 * step * k2r)
-        k4r, k4v = v + step * k3v, accel_two_body(r + step * k3r)
+        k1r, k1v = v, accel_gravity(r)
+        k2r, k2v = v + 0.5 * step * k1v, accel_gravity(r + 0.5 * step * k1r)
+        k3r, k3v = v + 0.5 * step * k2v, accel_gravity(r + 0.5 * step * k2r)
+        k4r, k4v = v + step * k3v, accel_gravity(r + step * k3r)
         r = r + step / 6.0 * (k1r + 2.0 * k2r + 2.0 * k3r + k4r)
         v = v + step / 6.0 * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
     return r, v

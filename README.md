@@ -9,7 +9,7 @@ The reference vehicle is a 6U CubeSat. Presets cover 3U, 12U and a 150 kg ESPA-c
 ## What it can do
 
 **Dynamics and environment**
-- Rigid-body attitude dynamics on a two-body orbit, with J2 for orbit design.
+- Rigid-body attitude dynamics on an orbit with J2, which moves the node 1° a day (the reason for a sun-synchronous orbit) and parts from a two-body orbit by 27 km in an hour.
 - Earth's magnetic field from IGRF-14 to degree 13, rotating with the Earth. A simpler dipole is available for quick looks.
 - Four disturbance torques, each switchable: gravity gradient, the bus's residual magnetic dipole, aerodynamic drag, and solar radiation pressure. Drag and solar pressure act through a center-of-mass offset.
 - Sun direction and eclipse, with solar power on the faces you choose.
@@ -22,9 +22,10 @@ The reference vehicle is a 6U CubeSat. Presets cover 3U, 12U and a 150 kg ESPA-c
 | Magnetometer | PNI RM3100 |
 | Sun sensor | NewSpace Systems NFSS-411 |
 | Star tracker | Blue Canyon Technologies NST |
+| GNSS receiver | NovAtel OEM719 (space-licensed firmware) |
 | Coarse sun sensors | one photodiode per face (generic; values unverified) |
 
-They include noise, bias, quantization, sample rates, and availability limits such as eclipse and the star tracker's Earth and Sun keep-out cones. Each one can be turned off.
+They include noise, bias, quantization, sample rates, and availability limits such as eclipse and the star tracker's Earth and Sun keep-out cones. The GNSS receiver sees more satellites with its antenna toward the zenith and none facing the Earth, and has cold-start and hot-start times. Each one can be turned off.
 
 **Actuators**
 - Magnetorquer rods (NewSpace NCTR-M002 class). Place them on any face.
@@ -34,6 +35,11 @@ They include noise, bias, quantization, sample rates, and availability limits su
 - *MEKF*: a multiplicative extended Kalman filter that estimates attitude and gyro bias together. It propagates with the gyro and corrects with every star-tracker, sun-sensor and magnetometer sample, weighted by its datasheet noise. A NEES panel shows whether the filter's own covariance is honest.
 - *Sensor feedback (rate from gyro)*: the raw gyro rate, the magnetometer field, and attitude from the star tracker or from Sun plus magnetometer (TRIAD or QUEST). When nothing measures attitude, the estimate dead-reckons and drifts with the gyro bias.
 - *Perfect knowledge*: the controller sees the true state. This isolates control problems from estimation problems.
+
+**Onboard navigation and time**
+- The flight software never sees the true orbit. A 9-state extended Kalman filter estimates position, velocity and the receiver's slowly varying error from GNSS fixes, weighting each fix by its PDOP and propagating with J2 between fixes. 4.1 m (3σ) with fixes; 36 m after an orbit without them, inside the filter's own 3σ.
+- An innovation gate rejects bad fixes, and the filter restarts on the fixes if it keeps disagreeing with them. Every use of the orbit (guidance, keep-out checks, the field model, imaging) takes the filter's solution.
+- GNSS time disciplines the on-board clock through a phase-locked loop on the receiver's pulse-per-second: 29 ns while locked, 71 µs after an orbit of holdover, against 0.28 ms from Phase 6's ground time correlation.
 
 **Flight units and ground calibration** (from telemetry only)
 - A named hardware unit keeps its fixed sensor errors (misalignment, scale factor, hard and soft iron) on every run; noise and turn-on bias change each run.
@@ -61,7 +67,7 @@ Feedforward cancels the predictable gravity-gradient and residual-dipole torques
 - Telemetry as operators receive it: CCSDS housekeeping packets with chosen resolutions, an on-board recorder played back in contact, a UHF link budget in which range and attitude decide which packets arrive, CRC checks and gap detection on the ground, and time correlation of a drifting on-board clock.
 - Five mission phases from the ConOps, from separation through the first image. Fly any range of them; each has an exit criterion and a time limit.
 - A simple battery: array power on the faces with cells, against bus, ADCS, wheel, rod, payload and transmitter loads. The state of charge drives mode decisions.
-- Ten faults to inject per run, each with a start time: gyro failure, a gyro bias jump, star-tracker loss, star-tracker latch-up, stuck or saturated magnetometer, failed or seized wheel, growing wheel friction, a rod stuck on or open, and an external torque. Some trip FDIR at once, some only after a power cycle, and two trip nothing at all: they show only in the trends.
+- Twelve faults to inject per run, each with a start time: gyro failure, a gyro bias jump, star-tracker loss, star-tracker latch-up, stuck or saturated magnetometer, failed or seized wheel, growing wheel friction, a rod stuck on or open, a GNSS outage, a bad GNSS solution, and an external torque. Some trip FDIR at once, some only after a power cycle, and two trip nothing at all: they show only in the trends.
 - A trends console from received telemetry: yellow and red limits with when each was first crossed, derived parameters such as the load residual (measured load minus the power budget for the reported switch states), per-orbit statistics, line, ramp and step fits with time to the limit, and the event log in words.
 - Graded anomaly drills: three orbits of routine operations with a hidden fault and every truth page hidden. Name the unit, the fault and the onset from the telemetry, then read the score and a debrief: the signature, the timeline and the next step.
 
@@ -85,15 +91,15 @@ Feedforward cancels the predictable gravity-gradient and residual-dipole torques
 
 **Reference mission and requirements**
 - RefSat-6, a 6U Earth-observation mission in a 500 km sun-synchronous orbit, with a flight hardware layout (array on +Y, imager on −Z, star tracker canted away from the Earth).
-- 30 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
+- 33 traceable requirements. Those that can be checked so far have an automated check; the rest name the phase that will add one.
 
 **Flight software in Python and C++**
 - The flight software talks to the simulator only through generated, fixed-size messages: a parameter table once at start, then sensor data in and commands and telemetry out each step.
-- The whole flight software also exists in C++ (`fsw_cpp/`): every estimator and control law, the MEKF, the onboard IGRF model, and the mode manager with guidance, the command queue, FDIR and actuator allocation. It runs under flight rules: no heap allocation after start-up (tested), no exceptions, warnings as errors.
+- The whole flight software also exists in C++ (`fsw_cpp/`): every estimator and control law, the MEKF, the orbit filter, the onboard IGRF model, and the mode manager with guidance, the command queue, FDIR and actuator allocation. It runs under flight rules: no heap allocation after start-up (tested), no exceptions, warnings as errors.
 - In the simulator the C++ runs as a separate Linux process (inside WSL on Windows) that exchanges the same messages over pipes: software in the loop.
-- A back-to-back test replays Python runs' inputs into the C++ and compares every output: 23 cases, including PID and LQR with feedforward, an uploaded calibration, slews, imaging, calibration, detumble to sun-safe, and fault responses from a seized wheel to a latch-up's power cycle and a stuck rod. Real values agree to within 1e-11, and every mode decision, event and acknowledgement is identical (requirement SIM-004).
+- A back-to-back test replays Python runs' inputs into the C++ and compares every output: 24 cases, including PID and LQR with feedforward, an uploaded calibration, slews, imaging, calibration, detumble to sun-safe, fault responses from a seized wheel to a latch-up's power cycle and a stuck rod, and the orbit filter through a GNSS outage and a bad solution. Real values agree to within 1e-9, and every mode decision, event and acknowledgement is identical (requirement SIM-004).
 
-**Learning content**: 54 topics with worked examples and 196 quiz questions, from reference frames through Kalman filtering and ground calibration to C++ for flight software, guidance, modes, FDIR, operations, PID and LQR, loop analysis, discrete-time control, push-broom imaging, pointing budgets, campaigns, sizing, gain design, telemetry, the data and link budgets, fault signatures, trending, anomaly resolution and lifetime.
+**Learning content**: 58 topics with worked examples and 219 quiz questions, from reference frames through Kalman filtering and ground calibration to C++ for flight software, guidance, modes, FDIR, operations, PID and LQR, loop analysis, discrete-time control, push-broom imaging, pointing budgets, campaigns, sizing, gain design, telemetry, the data and link budgets, fault signatures, trending, anomaly resolution, lifetime, onboard orbit determination, GNSS errors, orbit propagation and GNSS time.
 
 ## Install and launch
 
@@ -135,7 +141,7 @@ The window has three columns.
   - Standard: about 20 s per orbit.
   - High: about 2.5 min per orbit.
 
-  It also has the **Disturbance Torques** checkboxes.
+  It also has the **Disturbance Torques** checkboxes and the **Onboard Navigation** form: the orbit filter or the truth, the uploaded prior's uncertainty, the fix weighting, the process noise, the innovation gate and the restart rule.
 - **Control**: the control law and its gains, the **State Estimation** choice with a feedback checkbox per sensor, the **Flight-software rate**, and **Flight Software → Runs**, which sets where the flight software executes: Python in process, Python through the byte format, or the C++ process. The first C++ run in a session checks the build; if the C++ cannot be built or started, a dialog says why.
 - **Sensors**: each sensor's error model. **Datasheet…** shows every value and its source, and **Enable** turns the sensor on or off. The calibration box names the **Hardware unit** (blank: a new unit each run), shows the uploaded calibration, and has **Clear calibration**.
 - **Mission**: **Fly mission phases with the mode manager** switches from one control law to the mode manager and a ground team. Choose the phases (**From phase**, **Through phase**), a **Hardware Layout** (**Apply Layout** installs the RefSat-6 flight layout on the Spacecraft tab), the ground stations and imaging targets, and the operations, mode manager and battery parameters. A mission run sets its own initial state and duration.
@@ -148,11 +154,12 @@ At the bottom are **▶ Run Simulation**, **■ Stop** and one button per analys
 
 ### Center: see what happened
 
-A 3D view of the spacecraft and Earth, with playback controls, sits beside the plot pages. They are in three groups: **Flight** (the first five below), **Operations** (Modes & Operations, Telemetry, Trends, Drill) and **Analysis** (Frequency Response, Pointing Budget, Design, Lifetime).
+A 3D view of the spacecraft and Earth, with playback controls, sits beside the plot pages. They are in three groups: **Flight** (the first six below), **Operations** (Modes & Operations, Telemetry, Trends, Drill) and **Analysis** (Frequency Response, Pointing Budget, Design, Lifetime).
 
 - **Attitude & Power**: attitude error, body rates, magnetic field and power.
 - **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability. With the MEKF it adds the estimated gyro bias and a NEES panel that says whether the filter is consistent, overconfident or underconfident.
 - **Actuators**: commanded against delivered dipole and torque, and wheel momentum.
+- **Navigation**: the onboard orbit against the truth in radial, along-track and cross-track, inside the filter's ±3σ; the velocity error; the GNSS satellites in each fix and whether the filter used fixes or propagated; and the GNSS-disciplined clock's error, with holdover shaded.
 - **Disturbances**: the size of each disturbance torque, and the momentum each one would store.
 - **Calibration**: the ground calibration fitted to this run's telemetry, graded against the truth. Best after the *Calibration pass* scenario. After a pass on a named unit, **⇧ Upload calibration to flight software** loads the fit for later runs.
 - **Modes & Operations** (mission runs): the system and ADCS mode timeline with the mission phases, pointing error in each mode, the battery with ground contacts shaded, and the units FDIR isolated. Below it, the flight-software events and the ground's actions in one time-ordered log.
@@ -169,7 +176,7 @@ The status bar summarizes the run: settling time, residual rate, knowledge error
 
 ### Right: learn
 
-- **📖 Learn**: 54 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface, C++ for flight software, Phase 4's sun-safe, guidance, modes, FDIR and operations, and Phase 5's control design, loop analysis, imaging, pointing budgets, flight units, campaigns, sizing and gain design, and Phase 6's telemetry packets and resolution, data and link budgets, time correlation, reading telemetry, fault signatures, trending, anomaly resolution and lifetime. Each analysis opens its topic.
+- **📖 Learn**: 58 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface, C++ for flight software, Phase 4's sun-safe, guidance, modes, FDIR and operations, and Phase 5's control design, loop analysis, imaging, pointing budgets, flight units, campaigns, sizing and gain design, and Phase 6's telemetry packets and resolution, data and link budgets, time correlation, reading telemetry, fault signatures, trending, anomaly resolution and lifetime, and Phase 7's onboard navigation, GNSS errors, orbit propagation and GNSS time. Each analysis opens its topic.
 - **Quiz**: questions for the topic you're reading.
 
 **File → Reset to Defaults** restores the starting configuration at any time.
@@ -198,6 +205,7 @@ The status bar summarizes the run: settling time, residual rate, knowledge error
 | RefSat-6 mission: separation to first image | All five phases, flown by the mode manager and a ground team (several minutes) |
 | RefSat-6 mission: one imaging pass | A planned, time-tagged image: slew, track the site, return to nadir |
 | RefSat-6 mission: a wheel seizes in nadir pointing | FDIR isolates the wheel, safe mode spins the others down, the ground holds recovery |
+| RefSat-6 mission: a GNSS outage in nadir pointing | 40 minutes without fixes: the orbit filter propagates, its 3σ grows to cover the error, and the clock holds over, then re-locks |
 | ConOps quick look (perfect knowledge) | A fast first answer before adding sensor realism |
 
 Each scenario's description, shown under the selector, says what to look for.
@@ -228,14 +236,14 @@ python -m spacecraft_ngc.fsw.cpp build
 python -m spacecraft_ngc.fsw.cpp test
 python -m spacecraft_ngc.fsw.cpp bench            # time one step through the pipe
 
-# Compare the C++ flight software with the Python reference (23 cases, about four minutes)
+# Compare the C++ flight software with the Python reference (24 cases, about three minutes)
 python -m spacecraft_ngc.fsw.back_to_back
 
 # Write the design-review report to docs/design-review/ (runs the whole matrix and every campaign: about half an hour)
 python -m spacecraft_ngc.report --html
 python -m spacecraft_ngc.report --fast             # quick checks only
 
-# Run the test suite (204 tests, about 12 minutes)
+# Run the test suite (214 tests, about 15 minutes, 10 of them the calibration campaign)
 python -m unittest discover -s tests
 ```
 
@@ -248,14 +256,15 @@ main.py                       launch the GUI
 spacecraft_ngc/
   simulation.py               the simulation loop: truth → sensors → flight software → actuators → dynamics
   physics/                    attitude dynamics, orbit, IGRF, atmosphere, disturbances, wheels, rods
-  sensors/                    IMU, magnetometer, sun sensor, star tracker
+  sensors/                    IMU, magnetometer, sun sensor, star tracker, GNSS receiver
   estimation.py, mekf.py      estimators that run on the flight-software side, and the MEKF math
   consistency.py              NEES and NIS: is a filter's covariance honest?
   ground/                     ground calibration tools that work from downlinked telemetry only
   control/                    control laws and attitude determination (TRIAD, QUEST)
   fsw/                        message schema and generator, ICD, parameter table (uplink), runtime targets, C++ process client, back-to-back test;
-                              the mode manager (flight.py), guidance, commands, FDIR, allocation
+                              the mode manager (flight.py), guidance, the orbit filter (navigation.py), commands, FDIR, allocation
   ops/                        ground stations and targets, the imaging planner, the ground team, mission phases
+  comms/                      C&DH: housekeeping packets, the recorder, the link budget, the ground archive, the GNSS-disciplined clock
   faults.py, layouts.py       injectable faults; hardware layouts (RefSat-6 flight layout)
   physics/power.py            the battery and loads
   analysis/                   single run, Monte Carlo and tip-off campaigns (process workers), linear analysis,

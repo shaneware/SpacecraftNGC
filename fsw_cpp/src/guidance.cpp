@@ -73,6 +73,20 @@ Vec3 site_eci(double lat, double lon, double alt, double t, double epoch_jd) {
 // and the two can differ in the last bit.
 Vec3 accel_two_body(const Vec3& r) { return -kMuEarth / std::pow(r.norm(), 3.0) * r; }
 
+// J2: the equatorial bulge.  a = −(3/2) J2 μ Re² / r⁵ · [x(1 − s), y(1 − s), z(3 − s)], s = 5z²/r².
+// About 0.012 m/s² at 500 km, a thousandth of the central term, yet a two-body prediction
+// is tens of kilometres off after an hour.  Written term by term in the same order as the
+// Python, so both round alike.
+Vec3 accel_j2(const Vec3& r) {
+    const double x = r.x(), y = r.y(), z = r.z();
+    const double r2 = x * x + y * y + z * z;
+    const double s = 5.0 * z * z / r2;
+    const double k = -1.5 * kJ2 * kMuEarth * kEarthRadius * kEarthRadius / (r2 * r2 * std::sqrt(r2));
+    return k * Vec3(x * (1.0 - s), y * (1.0 - s), z * (3.0 - s));
+}
+
+Vec3 accel_gravity(const Vec3& r) { return accel_two_body(r) + accel_j2(r); }
+
 void predict(Vec3& r, Vec3& v, double dt) {
     // Classic fourth-order Runge–Kutta on (ṙ = v, v̇ = a(r)).  Error per step ∝ h⁵; with
     // 10 s steps on a 95 min orbit the position error after an hour is metres.
@@ -80,10 +94,10 @@ void predict(Vec3& r, Vec3& v, double dt) {
     const int n = std::max(1, static_cast<int>(std::ceil(std::abs(dt) / h_max)));
     const double h = dt / n;
     for (int i = 0; i < n; ++i) {
-        const Vec3 k1r = v, k1v = accel_two_body(r);
-        const Vec3 k2r = v + (0.5 * h) * k1v, k2v = accel_two_body(r + (0.5 * h) * k1r);
-        const Vec3 k3r = v + (0.5 * h) * k2v, k3v = accel_two_body(r + (0.5 * h) * k2r);
-        const Vec3 k4r = v + h * k3v, k4v = accel_two_body(r + h * k3r);
+        const Vec3 k1r = v, k1v = accel_gravity(r);
+        const Vec3 k2r = v + (0.5 * h) * k1v, k2v = accel_gravity(r + (0.5 * h) * k1r);
+        const Vec3 k3r = v + (0.5 * h) * k2v, k3v = accel_gravity(r + (0.5 * h) * k2r);
+        const Vec3 k4r = v + h * k3v, k4v = accel_gravity(r + h * k3r);
         // r on both sides is safe here: Eigen evaluates element by element, and element i
         // reads only element i.  Aliasing is a trap with matrix products (A = A * B), which
         // Eigen guards with a temporary unless told .noalias().

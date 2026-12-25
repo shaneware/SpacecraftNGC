@@ -26,6 +26,11 @@ History of the golden file:
     SeedSequence child seeds (a campaign now repeats from its seed, no patched generator)
     and each run draws its own hardware unit.  Every single-run array matched before the
     recapture: the hardware stream, calibration and telemetry changes leave them alone.
+  • recaptured in Phase 7, when the truth orbit gained J2 and the flight software began to
+    navigate from GNSS fixes instead of being handed the true orbit.  Before recapture,
+    with J2 switched off and the navigator replaced by the truth, every single-run array
+    matched; the Monte Carlo keys could not be checked that way (their workers run in
+    other processes).
 """
 
 import sys

@@ -52,6 +52,9 @@ Where an estimated quantity came from.
 | 13 | `MEKF_MAG` | MEKF: magnetometer only |
 | 14 | `MEKF_GYRO` | MEKF: gyro propagation only |
 | 15 | `MODEL_FIELD` | onboard field model at the estimated attitude |
+| 16 | `NAV_PRIOR` | navigation: the uploaded state vector, no GNSS fix yet |
+| 17 | `NAV_GNSS` | navigation: filter on recent GNSS fixes |
+| 18 | `NAV_PROPAGATED` | navigation: propagated, no recent GNSS fix |
 
 ## Enum `EstimatorKind`
 
@@ -62,6 +65,15 @@ Which estimator the flight software runs.
 | 0 | `PERFECT` | perfect knowledge (simulation truth) |
 | 1 | `RATE_FROM_GYRO` | sensor feedback, rate from gyro |
 | 2 | `MEKF` | MEKF: attitude and gyro bias |
+
+## Enum `NavKind`
+
+Where the flight software's position and velocity come from.
+
+| Value | Name | Label |
+|---|---|---|
+| 0 | `TRUTH` | simulation truth (the orbit handed over, as before Phase 7) |
+| 1 | `GNSS_EKF` | an extended Kalman filter on GNSS fixes, propagated with gravity and J2 between fixes |
 
 ## Enum `VectorMethod`
 
@@ -227,6 +239,9 @@ Events reported in Telemetry: kind, then arg and detail as noted.
 | 6 | `PAYLOAD` | payload power switched: arg = 1 on, 0 off |
 | 7 | `UNIT_RESET` | unit power-cycled by FDIR: arg = Unit |
 | 8 | `UNIT_RECOVERED` | unit returned to use after its power cycle: arg = Unit |
+| 9 | `NAV_SOURCE` | navigation source changed: arg = KnowledgeSource |
+| 10 | `NAV_FIX_REJECTED` | a GNSS fix failed the innovation gate (first of a run of rejections): arg = rejections so far, saturating at 255 |
+| 11 | `NAV_RESET` | navigation restarted from the GNSS fix after nav_reset_fixes rejections in a row |
 
 ## Enum `InitStatus`
 
@@ -244,7 +259,7 @@ Result of loading a flight parameter table.
 | 7 | `BAD_MODE` | the initial ADCS mode is not allowed in the initial system mode |
 | 8 | `BAD_CALIBRATION` | a sensor correction is not finite, or would make a sensor singular |
 
-## `FswParams` (id 5, 4694 bytes)
+## `FswParams` (id 5, 4824 bytes)
 
 The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 
@@ -349,6 +364,20 @@ The flight parameter table, sent once before the first step.  The flight softwar
 | 4670 | `fdir_mag_norm_time` | f64 | s | Field strength off the model for this long: failed |
 | 4678 | `fdir_star_reset_time` | f64 | s | Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up) |
 | 4686 | `fdir_drag_time` | f64 | s | Time constant of the wheel-drag filter reported in telemetry |
+| 4694 | `nav_kind` | NavKind | - | Navigation: where position and velocity come from |
+| 4695 | `nav_r0` | f64[3] | m | Navigation: uploaded position at t = 0, ECI (the launch provider's state vector) |
+| 4719 | `nav_v0` | f64[3] | m/s | Navigation: uploaded velocity at t = 0, ECI |
+| 4743 | `nav_sigma_r0` | f64 | m | Navigation: 1σ per axis of nav_r0 |
+| 4751 | `nav_sigma_v0` | f64 | m/s | Navigation: 1σ per axis of nav_v0 |
+| 4759 | `nav_sigma_r` | f64 | m | Navigation: GNSS position noise (white part) assumed by the filter, 1σ per axis |
+| 4767 | `nav_sigma_b` | f64 | m | Navigation: GNSS slowly varying position error, 1σ per axis (a filter state) |
+| 4775 | `nav_tau_b` | f64 | s | Navigation: time constant of that error |
+| 4783 | `nav_pdop_ref` | f64 | - | Navigation: PDOP at which nav_sigma_r and nav_sigma_v hold; a fix's noise is scaled by its PDOP over this |
+| 4791 | `nav_sigma_v` | f64 | m/s | Navigation: GNSS velocity noise assumed by the filter, 1σ per axis |
+| 4799 | `nav_accel_noise` | f64 | m/s²/√Hz | Navigation: process noise, unmodelled acceleration (drag, higher harmonics) |
+| 4807 | `nav_gate` | f64 | - | Navigation: largest NIS (6 dof) a fix may have and be used |
+| 4815 | `nav_fix_timeout` | f64 | s | Navigation: no fix used for this long and the solution is reported as propagated |
+| 4823 | `nav_reset_fixes` | u8 | - | Navigation: this many rejected fixes in a row and the filter restarts from the fix |
 
 ## `FswInitResult` (id 6, 1 bytes)
 
@@ -358,7 +387,7 @@ The flight software's answer to FswParams: whether it accepted the table.
 |---|---|---|---|---|
 | 0 | `status` | InitStatus | - | OK, or the first problem found in the table |
 
-## `SensorFrame` (id 1, 404 bytes)
+## `SensorFrame` (id 1, 471 bytes)
 
 Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 
@@ -386,11 +415,18 @@ Everything the flight computer reads in one step: the latest sample from each se
 | 219 | `rod_valid` | bool | - | Rod current-sense readings usable |
 | 220 | `rod_m_meas` | f64[MAX_RODS] | A·m² | Dipole of each rod along its axis, from its driver's current sense (last step's output) |
 | 268 | `eps_soc` | f64 | - | Battery state of charge, 0 to 1, from the power system |
-| 276 | `gnss_r` | f64[3] | m | Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) |
-| 300 | `gnss_v` | f64[3] | m/s | Velocity, ECI (true orbit, as gnss_r) |
-| 324 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
-| 356 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
-| 380 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
+| 276 | `gnss_valid` | bool | - | GNSS receiver has a fix |
+| 277 | `gnss_fresh` | bool | - | A new fix arrived since the last step |
+| 278 | `gnss_t` | f64 | s | Fix epoch, GNSS time since the epoch: earlier than t by the receiver's latency |
+| 286 | `gnss_r` | f64[3] | m | Antenna position at the fix epoch, Earth-fixed (ECEF) |
+| 310 | `gnss_v` | f64[3] | m/s | Antenna velocity at the fix epoch, Earth-fixed (relative to the rotating Earth) |
+| 334 | `gnss_sats` | u8 | - | Satellites used in the fix |
+| 335 | `gnss_pdop` | f64 | - | Position dilution of precision of the fix: the noise grows in proportion |
+| 343 | `sim_truth_q` | f64[4] | - | SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it |
+| 375 | `sim_truth_omega` | f64[3] | rad/s | SIMULATION ONLY: true body rate |
+| 399 | `sim_truth_B` | f64[3] | T | SIMULATION ONLY: true field, body axes |
+| 423 | `sim_truth_r` | f64[3] | m | SIMULATION ONLY: true position, ECI.  Read only with nav_kind TRUTH |
+| 447 | `sim_truth_v` | f64[3] | m/s | SIMULATION ONLY: true velocity, ECI |
 
 ## `GroundCommand` (id 2, 78 bytes)
 
@@ -421,7 +457,7 @@ What the flight software asks of the actuators this step: the body-axis requests
 | 144 | `payload_on` | bool | - | Payload power switch |
 | 145 | `unit_power_off` | bool[UNITS] | - | Power switch opened by FDIR, indexed by Unit (star tracker during a reset, isolated rods) |
 
-## `Telemetry` (id 4, 496 bytes)
+## `Telemetry` (id 4, 610 bytes)
 
 What the flight software believes, and where each belief came from.
 
@@ -450,9 +486,16 @@ What the flight software believes, and where each belief came from.
 | 415 | `payload_on` | bool | - | Payload powered |
 | 416 | `unit_failed` | bool[UNITS] | - | Unit isolated by FDIR, indexed by Unit |
 | 433 | `wheel_drag` | f64[MAX_WHEELS] | N·m | Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending |
-| 481 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
-| 482 | `cmd_last_status` | CommandStatus | - | What happened to it |
-| 483 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
-| 484 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
-| 488 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
-| 492 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |
+| 481 | `r_est` | f64[3] | m | Navigation: estimated position, ECI |
+| 505 | `v_est` | f64[3] | m/s | Navigation: estimated velocity, ECI |
+| 529 | `nav_source` | KnowledgeSource | - | Source of r_est and v_est |
+| 530 | `nav_sigma` | f64[6] | m, m/s | Navigation: 1σ of [position (3), velocity (3)] from the filter covariance, ECI axes |
+| 578 | `nav_nis` | f64 | - | Navigation: NIS of this step's fix (6 dof; 0 if none) |
+| 586 | `nav_fix_age` | f64 | s | Navigation: time since the last fix the filter used |
+| 594 | `nav_rejected` | u8 | - | Navigation: fixes rejected in a row, saturating at 255 |
+| 595 | `cmd_last_seq` | u8 | - | Sequence number of the last command handled |
+| 596 | `cmd_last_status` | CommandStatus | - | What happened to it |
+| 597 | `queue_depth` | u8 | - | Commands waiting in the onboard queue |
+| 598 | `event_kind` | FswEvent[EVENTS] | - | Events this step |
+| 602 | `event_arg` | u8[EVENTS] | - | Event argument (see FswEvent) |
+| 606 | `event_detail` | u8[EVENTS] | - | Event detail (see FswEvent) |

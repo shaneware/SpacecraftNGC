@@ -215,6 +215,20 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'One worst-looking case cannot show the margin: a Monte Carlo over all of them, plus the corners of '
       'the rate box, can.', 'Analysis', 5, parent='MIS-004', check='tipoff_battery'),
 
+    # ---- Navigation: where the spacecraft is, and when
+    R('NAV-001', 'With GNSS fixes, the onboard position shall be known to 10 m (3σ).',
+      'The geolocation budget (MIS-002) carries the position error straight onto the ground: 10 m of the '
+      '150 m.  A single-frequency receiver gives a few metres in open sky; 10 m leaves room for poor geometry '
+      'when the antenna tilts away from the zenith.',
+      'Analysis', 7, parent='MIS-002', check='nav_with_fixes'),
+    R('NAV-002', 'Through a GNSS outage of one orbit, the onboard position shall stay within 100 m (3σ), and '
+      'the navigation\'s own 3σ shall bound the error.',
+      'A receiver reset or a long tilt away from the sky must not stop imaging.  100 m in place of NAV-001\'s '
+      '10 m keeps geolocation inside MIS-002\'s 150 m (root sum of squares with the attitude terms).  The '
+      'bound matters as much as the size: the planner and the ground decide from the reported 3σ, and a '
+      'filter that claims more than it knows misleads both.',
+      'Analysis', 7, parent='MIS-002', check='nav_outage'),
+
     # ---- C&DH and communications: the record operators work from
     R('CDH-001', 'The recorder shall hold twice the largest backlog of housekeeping predicted over two days of '
       'contacts.',
@@ -229,6 +243,13 @@ REQUIREMENTS: tuple[Requirement, ...] = (
       'An anomaly timeline puts on-board events beside ground commands and passes.  50 ms is half a 10 Hz '
       'control step, so the order of on-board steps is kept.',
       'Test', 6, parent='MIS-006', check='telemetry_timing'),
+    R('CDH-004', 'Locked to GNSS, on-board time shall be within 1 µs of GPS time (3σ); through a one-orbit GNSS '
+      'outage, within 1 ms.',
+      'Image time tags place the image along the track: at 7 km/s ground speed, 1 ms is 7 m, the timing '
+      'allocation in the geolocation budget (MIS-002).  Ground correlation alone (CDH-003) gives tens of '
+      'milliseconds; the GNSS pulse per second gives nanoseconds while the receiver has a fix, and the '
+      'crystal must hold 1 ms through an outage.',
+      'Analysis', 7, parent='MIS-002', check='gnss_time'),
     R('SIM-001', 'The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.',
       'Every magnetic analysis inherits this error.', 'Test', 1, check='sim_igrf'),
     R('SIM-002', 'Disturbance torques shall change the angular momentum by their integrated impulse, '

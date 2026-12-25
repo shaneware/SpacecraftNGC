@@ -47,6 +47,7 @@ from .physics.reaction_wheel  import WheelAssembly
 from .control.laws      import ControlLaw, BdotDetumble
 from .fsw.messages      import MAX_WHEELS, UNITS, AdcsMode, FswEvent, SensorFrame, Telemetry, Unit
 from .fsw.modes         import ModeConfig, POINTING_MODES
+from .fsw.navigation    import NavConfig
 from .fsw.runtime       import start_fsw, unpack_covariance
 from .layouts           import Payload
 from .ops.segment       import DirectGround
@@ -54,7 +55,7 @@ from .comms.archive     import Archive
 from .comms.cdh         import Cdh, CdhConfig
 from .physics.power     import PowerSystem
 from .sensors           import Truth, default_sensors
-from .utils.frames      import sun_vector_eci, solar_power_fraction, in_eclipse
+from .utils.frames      import gmst_rad, sun_vector_eci, solar_power_fraction, in_eclipse
 from .utils.quaternions import cross3, quat_normalize, quat_rotate_inv, quat_to_dcm, attitude_error_angle_deg
 from .sensors.base      import Reading
 
@@ -93,6 +94,7 @@ class SimConfig:
     # Flight software
     control:   ControlLaw = field(default_factory=BdotDetumble)
     estimator: Estimator  = field(default_factory=RateFromGyro)
+    navigation: NavConfig = field(default_factory=NavConfig)   # position and velocity on board
     q_desired: np.ndarray = field(default_factory=lambda: np.array([0., 0., 0., 1.]))
     fsw_target: str = 'python'     # a key of fsw.FSW_TARGETS: where the flight software runs
     modes:     ModeConfig = None   # mode manager, guidance and FDIR; None = direct: `control` only
@@ -195,6 +197,16 @@ class SimResult:
     payload_on_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
     unit_failed_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, UNITS), dtype=bool))
     wheel_drag_hist: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))   # FDIR's filtered drag (N·m)
+    # Onboard navigation, as the flight software reports it (compare with r_eci, v_eci)
+    r_nav_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    v_nav_hist:      np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    nav_source_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    nav_sigma_hist:  np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))    # 1σ [r, v] per axis
+    nav_nis_hist:    np.ndarray = field(default_factory=lambda: np.zeros(0))
+    nav_fix_age_hist: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # The C&DH's GNSS-disciplined time: on-board minus true time (s), and the loop's state
+    clock_error_hist: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    clock_state_hist: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))   # TimeService.FREE…
     phase_hist:      np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
     events:   list = field(default_factory=list)   # (t, FswEvent, arg, detail), every step
     ops_log:  list = field(default_factory=list)   # (t, text) from the ground segment
@@ -356,7 +368,8 @@ def _run(cfg, fsw, progress_callback, primary, sensors, runs, state, cdh):
         sunlit = not eclipse
         a_ng = quat_rotate_inv(q, nongrav_accel(r, v, q)) if nongrav_accel else np.zeros(3)
         omega_dot = rhs(t_now, state, m_held, u_held)[10:13]
-        truth = Truth(t_now, r, v, q, omega, omega_dot, B_true, s_eci, eclipse, a_ng, rod_dipoles)
+        truth = Truth(t_now, r, v, q, omega, omega_dot, B_true, s_eci, eclipse, a_ng, rod_dipoles,
+                      gmst_rad(cfg.epoch_jd + t_now / 86400.0))
 
         # 2. Sensors   3. SensorFrame
         fresh = set()
@@ -426,6 +439,7 @@ def _run(cfg, fsw, progress_callback, primary, sensors, runs, state, cdh):
             log.knowledge(i, tlm, q, runs)
             log.operations(i, soc, p_in, load, station, tlm, ground.phase)
             log.recorder[i], log.margin[i] = cdh.recorder.used, cdh.margin_db
+            log.clock_err[i], log.clock_state[i] = cdh.time.error, cdh.time.state
             if active:
                 R = quat_to_dcm(q)
                 log.disturbances(i, {key: torque(geom, r, v, R, B_true, s_eci, sunlit)
@@ -457,8 +471,9 @@ def _sensor_frame(truth: Truth, primary: dict, latest: dict, fresh: set, h: np.n
     """What the flight computer reads this step: one sensor of each kind, tachometers, navigation."""
     wheel_h = np.zeros(MAX_WHEELS)
     wheel_h[:len(h)] = h
-    frame = SensorFrame(t=truth.t, n_wheels=len(h), wheel_h=wheel_h, gnss_r=truth.r_eci, gnss_v=truth.v_eci,
-                        sim_truth_q=truth.q, sim_truth_omega=truth.omega, sim_truth_B=truth.B_body)
+    frame = SensorFrame(t=truth.t, n_wheels=len(h), wheel_h=wheel_h, sim_truth_r=truth.r_eci,
+                        sim_truth_v=truth.v_eci, sim_truth_q=truth.q, sim_truth_omega=truth.omega,
+                        sim_truth_B=truth.B_body)
     for kind, run in primary.items():
         reading = latest.get(kind)
         slot = run.sensor.frame_slot
@@ -498,6 +513,9 @@ class _Log:
         self.q_ref, self.err_est, self.star_sun, self.star_earth = z(4), z(), z(), z()
         self.payload, self.failed = np.zeros(n, dtype=bool), np.zeros((n, UNITS), dtype=bool)
         self.drag = np.zeros((n, n_wheels))
+        self.r_nav, self.v_nav, self.nav_sigma = z(3), z(3), z(6)
+        self.nav_src, self.nav_nis, self.nav_age = np.zeros(n, dtype=int), z(), z()
+        self.clock_err, self.clock_state = z(), np.zeros(n, dtype=int)
         self.phase = np.zeros(n, dtype=int)
         self.recorder, self.margin = z(), z()
         self.event_list = []
@@ -530,6 +548,8 @@ class _Log:
     def state(self, i, state, q, B, eclipse, cfg, t, tlm, s_eci):
         self.r[i], self.v[i], self.q[i], self.omega[i], self.B[i] = state[0:3], state[3:6], q, state[10:13], B
         self.h[i] = state[13:]
+        self.r_nav[i], self.v_nav[i], self.nav_sigma[i] = tlm.r_est, tlm.v_est, tlm.nav_sigma
+        self.nav_src[i], self.nav_nis[i], self.nav_age[i] = tlm.nav_source, tlm.nav_nis, tlm.nav_fix_age
         if cfg.modes is None:
             self.angle[i] = attitude_error_angle_deg(q, cfg.q_desired)
         else:
@@ -575,7 +595,7 @@ class _Log:
                 if reading is not None and reading.valid:
                     val = reading.values[ch]
                     if key not in self.sensor_hist:
-                        self.sensor_hist[key] = np.full((self.n, len(val)), np.nan)
+                        self.sensor_hist[key] = np.full((self.n, np.size(val)), np.nan)   # scalars: one column
                     self.sensor_hist[key][i] = val
             for key, val in run.truth_channels().items():
                 self.sensor_hist[f'{s.name}.{key}'][i] = val
@@ -601,7 +621,9 @@ class _Log:
             system_mode_hist=self.sys_mode, adcs_mode_hist=self.adcs_mode, q_ref_hist=self.q_ref,
             pointing_error_est_deg=self.err_est, star_sun_margin_deg=self.star_sun,
             star_earth_margin_deg=self.star_earth, payload_on_hist=self.payload, unit_failed_hist=self.failed,
-            wheel_drag_hist=self.drag,
+            wheel_drag_hist=self.drag, r_nav_hist=self.r_nav, v_nav_hist=self.v_nav,
+            nav_source_hist=self.nav_src, nav_sigma_hist=self.nav_sigma, nav_nis_hist=self.nav_nis,
+            nav_fix_age_hist=self.nav_age, clock_error_hist=self.clock_err, clock_state_hist=self.clock_state,
             phase_hist=self.phase, events=self.event_list, ops_log=list(ground.log),
             phases=list(getattr(ground, 'phases', [])), modes_enabled=cfg.modes is not None, modes=cfg.modes,
             config=cfg,

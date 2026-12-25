@@ -41,6 +41,9 @@ enum class KnowledgeSource : std::uint8_t {
     MEKF_MAG = 13,  // MEKF: magnetometer only
     MEKF_GYRO = 14,  // MEKF: gyro propagation only
     MODEL_FIELD = 15,  // onboard field model at the estimated attitude
+    NAV_PRIOR = 16,  // navigation: the uploaded state vector, no GNSS fix yet
+    NAV_GNSS = 17,  // navigation: filter on recent GNSS fixes
+    NAV_PROPAGATED = 18,  // navigation: propagated, no recent GNSS fix
 };
 
 // Which estimator the flight software runs
@@ -48,6 +51,12 @@ enum class EstimatorKind : std::uint8_t {
     PERFECT = 0,  // perfect knowledge (simulation truth)
     RATE_FROM_GYRO = 1,  // sensor feedback, rate from gyro
     MEKF = 2,  // MEKF: attitude and gyro bias
+};
+
+// Where the flight software's position and velocity come from
+enum class NavKind : std::uint8_t {
+    TRUTH = 0,  // simulation truth (the orbit handed over, as before Phase 7)
+    GNSS_EKF = 1,  // an extended Kalman filter on GNSS fixes, propagated with gravity and J2 between fixes
 };
 
 // How rate-from-gyro turns the Sun and field vectors into an attitude
@@ -180,6 +189,9 @@ enum class FswEvent : std::uint8_t {
     PAYLOAD = 6,  // payload power switched: arg = 1 on, 0 off
     UNIT_RESET = 7,  // unit power-cycled by FDIR: arg = Unit
     UNIT_RECOVERED = 8,  // unit returned to use after its power cycle: arg = Unit
+    NAV_SOURCE = 9,  // navigation source changed: arg = KnowledgeSource
+    NAV_FIX_REJECTED = 10,  // a GNSS fix failed the innovation gate (first of a run of rejections): arg = rejections so far, saturating at 255
+    NAV_RESET = 11,  // navigation restarted from the GNSS fix after nav_reset_fixes rejections in a row
 };
 
 // Result of loading a flight parameter table
@@ -207,7 +219,7 @@ inline void get(const std::uint8_t*& p, bool& v) { v = *p++ != 0; }
 // The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains.
 struct FswParams {
     static constexpr std::uint16_t kMsgId = 5;
-    static constexpr std::size_t kWireSize = 4694;
+    static constexpr std::size_t kWireSize = 4824;
     double dt{};  // Control period: time between steps [s]
     double epoch_jd{};  // Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
     std::array<double, 9> inertia{};  // Spacecraft inertia, body axes, row by row [kg·m²]
@@ -307,6 +319,20 @@ struct FswParams {
     double fdir_mag_norm_time{};  // Field strength off the model for this long: failed [s]
     double fdir_star_reset_time{};  // Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up) [s]
     double fdir_drag_time{};  // Time constant of the wheel-drag filter reported in telemetry [s]
+    NavKind nav_kind{};  // Navigation: where position and velocity come from
+    std::array<double, 3> nav_r0{};  // Navigation: uploaded position at t = 0, ECI (the launch provider's state vector) [m]
+    std::array<double, 3> nav_v0{};  // Navigation: uploaded velocity at t = 0, ECI [m/s]
+    double nav_sigma_r0{};  // Navigation: 1σ per axis of nav_r0 [m]
+    double nav_sigma_v0{};  // Navigation: 1σ per axis of nav_v0 [m/s]
+    double nav_sigma_r{};  // Navigation: GNSS position noise (white part) assumed by the filter, 1σ per axis [m]
+    double nav_sigma_b{};  // Navigation: GNSS slowly varying position error, 1σ per axis (a filter state) [m]
+    double nav_tau_b{};  // Navigation: time constant of that error [s]
+    double nav_pdop_ref{};  // Navigation: PDOP at which nav_sigma_r and nav_sigma_v hold; a fix's noise is scaled by its PDOP over this
+    double nav_sigma_v{};  // Navigation: GNSS velocity noise assumed by the filter, 1σ per axis [m/s]
+    double nav_accel_noise{};  // Navigation: process noise, unmodelled acceleration (drag, higher harmonics) [m/s²/√Hz]
+    double nav_gate{};  // Navigation: largest NIS (6 dof) a fix may have and be used
+    double nav_fix_timeout{};  // Navigation: no fix used for this long and the solution is reported as propagated [s]
+    std::uint8_t nav_reset_fixes{};  // Navigation: this many rejected fixes in a row and the filter restarts from the fix
 };
 
 inline void pack(const FswParams& m, std::uint8_t* out) {
@@ -409,6 +435,20 @@ inline void pack(const FswParams& m, std::uint8_t* out) {
     wire::put(out, m.fdir_mag_norm_time);
     wire::put(out, m.fdir_star_reset_time);
     wire::put(out, m.fdir_drag_time);
+    wire::put(out, static_cast<std::uint8_t>(m.nav_kind));
+    for (const auto& x : m.nav_r0) wire::put(out, x);
+    for (const auto& x : m.nav_v0) wire::put(out, x);
+    wire::put(out, m.nav_sigma_r0);
+    wire::put(out, m.nav_sigma_v0);
+    wire::put(out, m.nav_sigma_r);
+    wire::put(out, m.nav_sigma_b);
+    wire::put(out, m.nav_tau_b);
+    wire::put(out, m.nav_pdop_ref);
+    wire::put(out, m.nav_sigma_v);
+    wire::put(out, m.nav_accel_noise);
+    wire::put(out, m.nav_gate);
+    wire::put(out, m.nav_fix_timeout);
+    wire::put(out, m.nav_reset_fixes);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
@@ -512,6 +552,20 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswParams& m) {
     wire::get(in, m.fdir_mag_norm_time);
     wire::get(in, m.fdir_star_reset_time);
     wire::get(in, m.fdir_drag_time);
+    { std::uint8_t e; wire::get(in, e); m.nav_kind = static_cast<NavKind>(e); }
+    for (auto& x : m.nav_r0) wire::get(in, x);
+    for (auto& x : m.nav_v0) wire::get(in, x);
+    wire::get(in, m.nav_sigma_r0);
+    wire::get(in, m.nav_sigma_v0);
+    wire::get(in, m.nav_sigma_r);
+    wire::get(in, m.nav_sigma_b);
+    wire::get(in, m.nav_tau_b);
+    wire::get(in, m.nav_pdop_ref);
+    wire::get(in, m.nav_sigma_v);
+    wire::get(in, m.nav_accel_noise);
+    wire::get(in, m.nav_gate);
+    wire::get(in, m.nav_fix_timeout);
+    wire::get(in, m.nav_reset_fixes);
     return true;
 }
 
@@ -535,7 +589,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, FswInitResult& m) {
 // Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation.
 struct SensorFrame {
     static constexpr std::uint16_t kMsgId = 1;
-    static constexpr std::size_t kWireSize = 404;
+    static constexpr std::size_t kWireSize = 471;
     double t{};  // Flight-computer time since the epoch [s]
     bool imu_valid{};  // IMU sample usable
     bool imu_fresh{};  // A new IMU sample arrived since the last step
@@ -558,11 +612,18 @@ struct SensorFrame {
     bool rod_valid{};  // Rod current-sense readings usable
     std::array<double, MAX_RODS> rod_m_meas{};  // Dipole of each rod along its axis, from its driver's current sense (last step's output) [A·m²]
     double eps_soc{};  // Battery state of charge, 0 to 1, from the power system
-    std::array<double, 3> gnss_r{};  // Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) [m]
-    std::array<double, 3> gnss_v{};  // Velocity, ECI (true orbit, as gnss_r) [m/s]
+    bool gnss_valid{};  // GNSS receiver has a fix
+    bool gnss_fresh{};  // A new fix arrived since the last step
+    double gnss_t{};  // Fix epoch, GNSS time since the epoch: earlier than t by the receiver's latency [s]
+    std::array<double, 3> gnss_r{};  // Antenna position at the fix epoch, Earth-fixed (ECEF) [m]
+    std::array<double, 3> gnss_v{};  // Antenna velocity at the fix epoch, Earth-fixed (relative to the rotating Earth) [m/s]
+    std::uint8_t gnss_sats{};  // Satellites used in the fix
+    double gnss_pdop{};  // Position dilution of precision of the fix: the noise grows in proportion
     std::array<double, 4> sim_truth_q{};  // SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it
     std::array<double, 3> sim_truth_omega{};  // SIMULATION ONLY: true body rate [rad/s]
     std::array<double, 3> sim_truth_B{};  // SIMULATION ONLY: true field, body axes [T]
+    std::array<double, 3> sim_truth_r{};  // SIMULATION ONLY: true position, ECI.  Read only with nav_kind TRUTH [m]
+    std::array<double, 3> sim_truth_v{};  // SIMULATION ONLY: true velocity, ECI [m/s]
 };
 
 inline void pack(const SensorFrame& m, std::uint8_t* out) {
@@ -588,11 +649,18 @@ inline void pack(const SensorFrame& m, std::uint8_t* out) {
     wire::put(out, m.rod_valid);
     for (const auto& x : m.rod_m_meas) wire::put(out, x);
     wire::put(out, m.eps_soc);
+    wire::put(out, m.gnss_valid);
+    wire::put(out, m.gnss_fresh);
+    wire::put(out, m.gnss_t);
     for (const auto& x : m.gnss_r) wire::put(out, x);
     for (const auto& x : m.gnss_v) wire::put(out, x);
+    wire::put(out, m.gnss_sats);
+    wire::put(out, m.gnss_pdop);
     for (const auto& x : m.sim_truth_q) wire::put(out, x);
     for (const auto& x : m.sim_truth_omega) wire::put(out, x);
     for (const auto& x : m.sim_truth_B) wire::put(out, x);
+    for (const auto& x : m.sim_truth_r) wire::put(out, x);
+    for (const auto& x : m.sim_truth_v) wire::put(out, x);
 }
 
 inline bool unpack(const std::uint8_t* in, std::size_t len, SensorFrame& m) {
@@ -619,11 +687,18 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, SensorFrame& m) {
     wire::get(in, m.rod_valid);
     for (auto& x : m.rod_m_meas) wire::get(in, x);
     wire::get(in, m.eps_soc);
+    wire::get(in, m.gnss_valid);
+    wire::get(in, m.gnss_fresh);
+    wire::get(in, m.gnss_t);
     for (auto& x : m.gnss_r) wire::get(in, x);
     for (auto& x : m.gnss_v) wire::get(in, x);
+    wire::get(in, m.gnss_sats);
+    wire::get(in, m.gnss_pdop);
     for (auto& x : m.sim_truth_q) wire::get(in, x);
     for (auto& x : m.sim_truth_omega) wire::get(in, x);
     for (auto& x : m.sim_truth_B) wire::get(in, x);
+    for (auto& x : m.sim_truth_r) wire::get(in, x);
+    for (auto& x : m.sim_truth_v) wire::get(in, x);
     return true;
 }
 
@@ -703,7 +778,7 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, ActuatorCommand& m) 
 // What the flight software believes, and where each belief came from.
 struct Telemetry {
     static constexpr std::uint16_t kMsgId = 4;
-    static constexpr std::size_t kWireSize = 496;
+    static constexpr std::size_t kWireSize = 610;
     std::array<double, 4> q_est{};  // Estimated attitude, body to ECI, [x y z w]
     std::array<double, 3> omega_est{};  // Estimated body rate [rad/s]
     std::array<double, 3> B_est{};  // Field the controller used, body axes [T]
@@ -727,6 +802,13 @@ struct Telemetry {
     bool payload_on{};  // Payload powered
     std::array<bool, UNITS> unit_failed{};  // Unit isolated by FDIR, indexed by Unit
     std::array<double, MAX_WHEELS> wheel_drag{};  // Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending [N·m]
+    std::array<double, 3> r_est{};  // Navigation: estimated position, ECI [m]
+    std::array<double, 3> v_est{};  // Navigation: estimated velocity, ECI [m/s]
+    KnowledgeSource nav_source{};  // Source of r_est and v_est
+    std::array<double, 6> nav_sigma{};  // Navigation: 1σ of [position (3), velocity (3)] from the filter covariance, ECI axes [m, m/s]
+    double nav_nis{};  // Navigation: NIS of this step's fix (6 dof; 0 if none)
+    double nav_fix_age{};  // Navigation: time since the last fix the filter used [s]
+    std::uint8_t nav_rejected{};  // Navigation: fixes rejected in a row, saturating at 255
     std::uint8_t cmd_last_seq{};  // Sequence number of the last command handled
     CommandStatus cmd_last_status{};  // What happened to it
     std::uint8_t queue_depth{};  // Commands waiting in the onboard queue
@@ -759,6 +841,13 @@ inline void pack(const Telemetry& m, std::uint8_t* out) {
     wire::put(out, m.payload_on);
     for (const auto& x : m.unit_failed) wire::put(out, x);
     for (const auto& x : m.wheel_drag) wire::put(out, x);
+    for (const auto& x : m.r_est) wire::put(out, x);
+    for (const auto& x : m.v_est) wire::put(out, x);
+    wire::put(out, static_cast<std::uint8_t>(m.nav_source));
+    for (const auto& x : m.nav_sigma) wire::put(out, x);
+    wire::put(out, m.nav_nis);
+    wire::put(out, m.nav_fix_age);
+    wire::put(out, m.nav_rejected);
     wire::put(out, m.cmd_last_seq);
     wire::put(out, static_cast<std::uint8_t>(m.cmd_last_status));
     wire::put(out, m.queue_depth);
@@ -792,6 +881,13 @@ inline bool unpack(const std::uint8_t* in, std::size_t len, Telemetry& m) {
     wire::get(in, m.payload_on);
     for (auto& x : m.unit_failed) wire::get(in, x);
     for (auto& x : m.wheel_drag) wire::get(in, x);
+    for (auto& x : m.r_est) wire::get(in, x);
+    for (auto& x : m.v_est) wire::get(in, x);
+    { std::uint8_t e; wire::get(in, e); m.nav_source = static_cast<KnowledgeSource>(e); }
+    for (auto& x : m.nav_sigma) wire::get(in, x);
+    wire::get(in, m.nav_nis);
+    wire::get(in, m.nav_fix_age);
+    wire::get(in, m.nav_rejected);
     wire::get(in, m.cmd_last_seq);
     { std::uint8_t e; wire::get(in, e); m.cmd_last_status = static_cast<CommandStatus>(e); }
     wire::get(in, m.queue_depth);
