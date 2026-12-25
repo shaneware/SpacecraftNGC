@@ -35,15 +35,20 @@ TOLERANCE = 1e-9
 
 _REAL = {'ActuatorCommand': ('dipole', 'wheel_torque', 'rod_dipole', 'wheel_motor_torque'),
          'Telemetry': ('omega_est', 'B_est', 'bias_est', 'cov', 'nis', 'omega_ref', 'pointing_error',
-                       'star_sun_margin', 'star_earth_margin', 'tau_int', 'tau_ff', 'wheel_drag')}
+                       'star_sun_margin', 'star_earth_margin', 'tau_int', 'tau_ff', 'wheel_drag',
+                       'r_est', 'v_est', 'nav_sigma', 'nav_nis', 'nav_fix_age')}
 _EXACT = {'ActuatorCommand': ('payload_on', 'unit_power_off'),
           'Telemetry': ('q_source', 'omega_source', 'B_source', 'has_cov', 'nis_dof', 'system_mode', 'adcs_mode',
                         'payload_on', 'unit_failed', 'cmd_last_seq', 'cmd_last_status', 'queue_depth',
-                        'event_kind', 'event_arg', 'event_detail')}
+                        'event_kind', 'event_arg', 'event_detail', 'nav_source', 'nav_rejected')}
 # Smallest scale a field is judged on.  A healthy wheel's drag is the difference of two
 # nearly equal torques, so its own size (about 1e-19 N·m) is rounding noise; 1 µN·m is 2% of
 # the FDIR wheel tolerance and 100 counts of its telemetry field.
-_FLOOR = {'wheel_drag': 1e-6}
+# The navigation NIS comes from the innovation z − Hx: two 7,000 km positions that agree to
+# about a metre.  The two sides' positions differ by one unit in the last place of 7e6 m
+# (9.3e-10 m, measured), which moves a NIS of 4 by 6e-9.  So the NIS is judged on the gate
+# it is compared with (22.5), not its own size.
+_FLOOR = {'wheel_drag': 1e-6, 'nav_nis': 22.5}
 _ATTITUDES = ('q_est', 'q_ref')     # compared as rotations: q and −q are the same attitude
 _UPPER = np.triu_indices(6)                                  # Telemetry.cov order
 _UPPER_INDEX = {(i, j): k for k, (i, j) in enumerate(zip(*_UPPER))}
@@ -270,12 +275,25 @@ def mode_cases():
          case(4, 400.0, faults=(fault('wheel_friction', start_s=20.0, growth_Nm_per_h=2.2e-3),   # trips off-grid
                                 fault('gyro_bias_jump', start_s=100.0)),
               modes=replace(nominal.modes, fdir_drag_time_s=30.0))),
+        # Every navigation path: fixes, propagation through an outage, rejected fixes, and a
+        # bad solution long enough (90 fixes) for a reset onto it and a second reset off it.
+        ('Navigation: a GNSS outage, then a bad solution (rejections, two resets)',
+         case(4, 700.0, faults=(fault('gnss_outage', start_s=100.0, duration_s=200.0),
+                                fault('gnss_position_jump', start_s=400.0, duration_s=90.0)))),
     ]
 
 
 def sources(rec: Recorder) -> set[str]:
     """Knowledge sources the run used: shows which code paths the comparison covered."""
     return {o[1].q_source.label for o in rec.outputs}
+
+
+def nav_seen(rec: Recorder) -> set[str]:
+    """Navigation sources and events the run produced."""
+    from .messages import FswEvent
+    seen = {o[1].nav_source.name for o in rec.outputs}
+    return seen | {FswEvent(k).name for o in rec.outputs for k in o[1].event_kind
+                   if FswEvent(k).name in ('NAV_FIX_REJECTED', 'NAV_RESET')}
 
 
 def modes_seen(rec: Recorder) -> set[str]:
@@ -291,6 +309,7 @@ def main(argv) -> int:
         failed += not c.passed
         print(f'{"PASS" if c.passed else "FAIL"}  {name}: {c.summary()}')
         print(f'      attitude from: {", ".join(sorted(sources(rec)))}')
+        print(f'      navigation: {", ".join(sorted(nav_seen(rec)))}')
         if cfg.modes is not None:
             print(f'      modes: {", ".join(sorted(modes_seen(rec)))}')
         if not c.passed:

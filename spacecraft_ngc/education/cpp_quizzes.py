@@ -31,7 +31,7 @@ CPP_QUIZZES: dict[str, list[dict]] = {
             "difficulty": "intermediate",
         },
         {
-            "text": "FswParams is 4,760 bytes in memory but 4,694 bytes on the wire.  Why?",
+            "text": "FswParams is 4,904 bytes in memory but 4,824 bytes on the wire.  Why?",
             "options": [
                 "A) The wire format compresses doubles",
                 "B) The compiler pads the struct so each double is 8-byte aligned; the wire has no gaps",

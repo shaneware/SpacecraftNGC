@@ -159,12 +159,12 @@ SensorFrame frame(int k) {
     store(q, f.sim_truth_q);
     f.imu_valid = f.imu_fresh = true;
     f.imu_omega = {0.001 + 1e-5, -0.002, 0.0015};
-    f.gnss_r = {6.9e6, 0.0, 0.0};
+    f.sim_truth_r = {6.9e6, 0.0, 0.0};   // the table's default navigation (TRUTH) reads it
     // The field the onboard model predicts, so the magnetometer agrees with the reference.
     OnboardField field;
     EXPECT_TRUE(field.init(mekf_params()));
     f.mag_valid = f.mag_fresh = true;
-    store(quat_rotate_inv(q, field.eci(vec3(f.gnss_r), f.t)), f.mag_B);
+    store(quat_rotate_inv(q, field.eci(vec3(f.sim_truth_r), f.t)), f.mag_B);
     f.sun_valid = f.sun_fresh = true;
     store(quat_rotate_inv(q, sun_vector_eci(f.t, 2460000.5)), f.sun_s);
     f.star_valid = f.star_fresh = (k % 5 == 0);
@@ -372,9 +372,24 @@ TEST(Fsw, AllocatesNothingAfterInit) {
 
 TEST(Modes, AllocateNothingAfterInit) {
     // The mode manager too: commands, slews, guidance and the monitors all run on fixed-size
-    // storage.  The script switches modes and sends a command of each kind.
+    // storage.  The script switches modes and sends a command of each kind.  Navigation runs
+    // its filter on fixes that disagree with its prior, so it rejects, resets and updates.
+    FswParams p = mode_params();
+    p.nav_kind = NavKind::GNSS_EKF;
+    p.nav_r0 = {6.9e6, 0.0, 0.0};
+    p.nav_v0 = {0.0, 7.6e3, 0.0};
+    p.nav_sigma_r0 = 1000.0;
+    p.nav_sigma_v0 = 1.0;
+    p.nav_sigma_r = 0.5;
+    p.nav_sigma_v = 0.03;
+    p.nav_sigma_b = 1.5;
+    p.nav_tau_b = 600.0;
+    p.nav_pdop_ref = 1.5;
+    p.nav_gate = 22.5;
+    p.nav_fix_timeout = 10.0;
+    p.nav_reset_fixes = 60;
     Fsw fsw;
-    ASSERT_EQ(fsw.init(mode_params()), InitStatus::OK);
+    ASSERT_EQ(fsw.init(p), InitStatus::OK);
     ActuatorCommand u;
     Telemetry t;
     g_allocations = 0;
@@ -391,6 +406,10 @@ TEST(Modes, AllocateNothingAfterInit) {
         c.arg = {10.0, 20.0, 0.0, 60.0};
         SensorFrame f = mode_frame(k);
         if (k > 300) f.imu_valid = false;   // and an FDIR response
+        f.gnss_valid = f.gnss_fresh = k % 2 == 0;
+        f.gnss_t = f.t - 0.1;
+        f.gnss_pdop = 1.5;
+        f.gnss_r = {5.0e6, 4.9e6, 0.0};
         fsw.step(f, c, u, t);
     }
     g_counting = false;

@@ -37,6 +37,7 @@ from ..utils.quaternions import quat_rotate, quat_to_dcm
 from . import design_page, frequency_page, lifetime_page, pointing_page
 from .telemetry_page import TelemetryPage
 from .trending_page import TrendsPage
+from .navigation_page import NavigationPage
 from .drill_page import DrillPage
 from ..utils.frames import eci_to_lvlh_dcm, sun_vector_eci, heliocentric_dcm
 
@@ -76,7 +77,8 @@ def _polar_scale(K: np.ndarray) -> np.ndarray:
 
 # The plot pages, grouped: Flight (the physics of a run), Operations (modes, telemetry and the
 # ground's view), Analysis (the design tools)
-PAGE_GROUPS = (('Flight', ('Attitude & Power', 'Sensors & Estimation', 'Actuators', 'Disturbances', 'Calibration')),
+PAGE_GROUPS = (('Flight', ('Attitude & Power', 'Sensors & Estimation', 'Navigation', 'Actuators', 'Disturbances',
+                            'Calibration')),
                ('Operations', ('Modes & Operations', 'Telemetry', 'Trends', 'Drill')),
                ('Analysis', ('Frequency Response', 'Pointing Budget', 'Design', 'Lifetime')))
 
@@ -146,6 +148,7 @@ class VisualizationPanel(ttk.Frame):
             inner.bind('<<NotebookTabChanged>>', lambda e: self._maybe_update_calibration())
         self._build_plots(pages['Attitude & Power'])
         self._sensor_fig, self._sensor_canvas = self._figure(pages['Sensors & Estimation'])
+        self._navigation = NavigationPage(pages['Navigation'], self._figure, self._style, self._legend)
         self._act_fig, self._act_canvas = self._figure(pages['Actuators'])
         self._dist_fig, self._dist_canvas = self._figure(pages['Disturbances'])
         bar = ttk.Frame(pages['Calibration'])
@@ -885,6 +888,7 @@ class VisualizationPanel(ttk.Frame):
         self._slider_var.set(0)
         self._update_plots(result, self._bands)
         self._update_sensor_plots(result)
+        self._navigation.show(result)
         self._update_actuator_plots(result)
         self._update_disturbance_plots(result)
         self._update_ops_page(result)

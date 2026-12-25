@@ -62,6 +62,7 @@ class Truth:
     eclipse: bool
     a_nongrav_body: np.ndarray  # non-gravitational acceleration of the CoM, body (m/s²)
     rod_dipoles: tuple = ()     # ((position_body, dipole_body), ...) of energized rods
+    earth_angle: float = 0.0    # Greenwich sidereal angle (rad): ECI → Earth-fixed is a turn by this about z
 
 
 @dataclass(frozen=True)

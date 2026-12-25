@@ -37,10 +37,11 @@ DIFFICULTIES = {
 UNIT_POINTS, FAULT_POINTS, KIND_POINTS, ONSET_POINTS = 30, 40, 15, 30
 ONSET_FULL_S, ONSET_ZERO_S = 60.0, 1800.0
 
-GYRO, MAG, STAR, BUS = 'gyro (IMU)', 'magnetometer', 'star tracker', 'whole bus (no one unit)'
+GYRO, MAG, STAR, GNSS, BUS = 'gyro (IMU)', 'magnetometer', 'star tracker', 'GNSS receiver', 'whole bus (no one unit)'
 _FAMILY = {'wheel_failure': 'wheel', 'wheel_friction': 'wheel', 'star_tracker_loss': 'star',
            'star_latchup': 'star', 'mag_stuck': 'mag', 'mag_saturation': 'mag', 'gyro_failure': 'gyro',
-           'gyro_bias_jump': 'gyro', 'rod_stuck': 'rod', 'external_torque': 'bus'}
+           'gyro_bias_jump': 'gyro', 'rod_stuck': 'rod', 'external_torque': 'bus', 'gnss_outage': 'gnss',
+           'gnss_position_jump': 'gnss'}
 
 # What each fault looks like from the ground: the evidence a diagnosis should rest on.
 SIGNATURES = {
@@ -74,6 +75,16 @@ SIGNATURES = {
                          'comes back.',
     'gyro_failure': 'The IMU stops reporting (ADCS_SENSORS.valid bit 0, gyro readings absent).  FDIR\'s '
                     'IMU_NO_DATA trips after 5 s and the spacecraft goes SAFE: the wheel modes need the gyro.',
+    'gnss_outage': 'Nothing trips and the attitude is unaffected.  Navigation reports NAV_SOURCE '
+                   'PROPAGATED 10 s after the last fix, the satellite count drops to zero while the antenna '
+                   'still faces the sky (Telemetry: NAV.sats, NAV.fix_age), and the 3σ position grows '
+                   'slowly (Trends: navigation 3σ).  When fixes return the source goes back to GNSS and '
+                   'the 3σ falls within a minute.',
+    'gnss_position_jump': 'The receiver still reports a full set of satellites, but navigation rejects '
+                          'its fixes (NAV_FIX_REJECTED, NAV.rejected counting up) and propagates.  If the '
+                          'bad fixes last 60 s, NAV_RESET follows: the filter believes the receiver and the '
+                          'onboard position steps by the offset, then steps back with a second reset when '
+                          'the fixes recover.',
     'external_torque': 'Every unit is healthy, but the body rate and pointing error jump and the wheels '
                        'take up momentum on one axis together (Telemetry: ADCS_ATTITUDE.omega_est, '
                        'ADCS_ACTUATORS.wheel_h); RATE_LIMIT or POINTING_ERROR sends it SAFE.  The cause is '
@@ -99,6 +110,12 @@ RESPONSES = {
                          'keep nadir to about a degree.',
     'gyro_failure': 'Stay in sun-safe on the magnetometer; ask whether rate can be estimated from the star '
                     'tracker to allow wheel modes again.',
+    'gnss_outage': 'Nothing urgent: gravity and J2 carry the orbit for hours.  Check whether imaging '
+                   'targets still fall inside the propagated 3σ, power-cycle the receiver from the ground if '
+                   'it does not recover, and uplink a ground orbit (TLE or state vector) for a long outage.',
+    'gnss_position_jump': 'Compare the onboard orbit with ground tracking or the TLE; if the receiver is '
+                          'wrong, disable it (navigation then propagates) and reload its ephemeris or reset '
+                          'it.  Images taken while the position was wrong will be mislocated.',
     'external_torque': 'Recover from SAFE once the rate is steady, and look outside the ADCS: propulsion '
                        'valves, deployables, debris.  Check the orbit for a change.',
 }
@@ -138,7 +155,7 @@ class Grade:
 
 
 def unit_choices(n_wheels: int, n_rods: int) -> list[str]:
-    return [GYRO, MAG, STAR, *(f'wheel {i + 1}' for i in range(n_wheels)),
+    return [GYRO, MAG, STAR, GNSS, *(f'wheel {i + 1}' for i in range(n_wheels)),
             *(f'rod {i + 1}' for i in range(n_rods)), BUS]
 
 
@@ -150,7 +167,7 @@ def fault_choices() -> list[tuple[str, str]]:
 def answer_unit(f) -> str:
     family = _FAMILY[f.key]
     return {'wheel': lambda: f'wheel {f.wheel}', 'rod': lambda: f'rod {f.rod}', 'star': lambda: STAR,
-            'mag': lambda: MAG, 'gyro': lambda: GYRO, 'bus': lambda: BUS}[family]()
+            'mag': lambda: MAG, 'gyro': lambda: GYRO, 'gnss': lambda: GNSS, 'bus': lambda: BUS}[family]()
 
 
 def make(number: int, difficulty: str, duration_s: float, n_wheels: int, n_rods: int,
@@ -178,6 +195,12 @@ def make(number: int, difficulty: str, duration_s: float, n_wheels: int, n_rods:
         kw = dict(axis=axis)
     elif key == 'star_latchup':
         kw = dict(excess_W=float(np.round(rng.uniform(1.0, 2.0), 2)))
+    elif key == 'gnss_outage':
+        kw = dict(duration_s=float(np.round(rng.uniform(0.1, 0.3) * duration_s)))
+    elif key == 'gnss_position_jump':
+        d = rng.normal(size=3)
+        kw = dict(jump_m=float(np.round(rng.uniform(200.0, 1000.0))), direction=tuple(d / np.linalg.norm(d)),
+                  duration_s=float(rng.choice([30.0, 300.0])))
     elif key == 'external_torque':
         kw = {'torque_x_Nm': 0.0, 'torque_y_Nm': 0.0, 'torque_z_Nm': 0.0, f'torque_{axis}_Nm': 0.01 * sign}
     f = fault(key, start_s=onset, **kw)

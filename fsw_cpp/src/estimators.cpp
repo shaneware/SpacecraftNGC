@@ -28,7 +28,7 @@ void RateFromGyro::init(const FswParams& p, const OnboardField& field) {
     has_q_prev_ = false;
 }
 
-Knowledge RateFromGyro::step(const SensorFrame& f, double dt) {
+Knowledge RateFromGyro::step(const SensorFrame& f, double dt, const Vec3& r_eci) {
     using Src = KnowledgeSource;   // a local alias keeps the lines short
     Knowledge k;
     if (use_gyro_ && f.imu_valid) {
@@ -54,7 +54,7 @@ Knowledge RateFromGyro::step(const SensorFrame& f, double dt) {
         k.q_source = Src::STAR_TRACKER;
     } else if (use_vector_ && f.sun_fresh && f.sun_valid) {
         const Vec3 s_eci = sun_vector_eci(f.t, epoch_jd_);
-        const Vec3 B_eci = field_->eci(vec3(f.gnss_r), f.t);
+        const Vec3 B_eci = field_->eci(r_eci, f.t);
         const Vec3 s_body = vec3(f.sun_s);
         if (method_ == VectorMethod::TRIAD) {
             k.q = triad(s_eci, B_eci, s_body, k.B);
@@ -101,8 +101,8 @@ void MekfEstimator::init(const FswParams& p, const OnboardField& field) {
     started_ = has_omega_ = has_omega_prev_ = false;
 }
 
-Knowledge MekfEstimator::step(const SensorFrame& f, double dt) {
-    Knowledge k = run(f, dt);
+Knowledge MekfEstimator::step(const SensorFrame& f, double dt, const Vec3& r_eci) {
+    Knowledge k = run(f, dt, r_eci);
     // The gyro sample read this step is the rate held over the next step, as the
     // actuator commands are, so the next propagation uses it.
     omega_prev_ = omega_;
@@ -110,7 +110,7 @@ Knowledge MekfEstimator::step(const SensorFrame& f, double dt) {
     return k;
 }
 
-Knowledge MekfEstimator::run(const SensorFrame& f, double dt) {
+Knowledge MekfEstimator::run(const SensorFrame& f, double dt, const Vec3& r_eci) {
     using Src = KnowledgeSource;
     if (f.imu_valid) {
         omega_ = vec3(f.imu_omega);
@@ -137,7 +137,7 @@ Knowledge MekfEstimator::run(const SensorFrame& f, double dt) {
             P_att = R_star_;
             k.q_source = Src::MEKF_STAR;
         } else if (sun_ok && mag_ok) {
-            q0 = quest_sun_mag(sun_vector_eci(f.t, epoch_jd_), field_->eci(vec3(f.gnss_r), f.t), vec3(f.sun_s), k.B);
+            q0 = quest_sun_mag(sun_vector_eci(f.t, epoch_jd_), field_->eci(r_eci, f.t), vec3(f.sun_s), k.B);
             const std::array<Vec3, 2> b{vec3(f.sun_s), unit(k.B)};
             const std::array<double, 2> s{sun_sigma_, mag_sigma_};
             P_att = vector_attitude_covariance(b, s);
@@ -160,7 +160,7 @@ Knowledge MekfEstimator::run(const SensorFrame& f, double dt) {
         // Sequential updates: each uses the state the previous one left.  For independent
         // measurement errors this gives the same result as one joint update.
         if (mag_ok) {
-            k.nis += filter_.update_vector(unit(vec3(f.mag_B)), unit(field_->eci(vec3(f.gnss_r), f.t)), R_mag_);
+            k.nis += filter_.update_vector(unit(vec3(f.mag_B)), unit(field_->eci(r_eci, f.t)), R_mag_);
             k.nis_dof = static_cast<std::uint8_t>(k.nis_dof + 2);   // u8 + int is an int: cast back
             k.q_source = Src::MEKF_MAG;
         }

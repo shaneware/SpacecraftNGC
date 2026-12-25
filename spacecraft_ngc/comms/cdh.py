@@ -34,7 +34,7 @@ from ..ops.ground import elevation_deg, site_eci
 from ..params import param
 from ..utils.quaternions import quat_rotate
 from . import ccsds
-from .clock import C_M_S, OnboardClock
+from .clock import C_M_S, OnboardClock, TimeService, TimeServiceConfig
 from .housekeeping import EVENTS, STORED_BIT, packet_set
 from .link import RadioLink
 
@@ -49,6 +49,7 @@ class CdhConfig:
     tx_latency_s: float = param(0.02, 'Mean time-stamp-to-transmit delay (s)',
                                 'uniform from 0 to twice this; the ground removes the mean')
     link: RadioLink = field(default_factory=RadioLink)
+    time_service: TimeServiceConfig = field(default_factory=TimeServiceConfig)   # GNSS-disciplined time
     antenna_axis: tuple = None   # body axis of the antenna; None: the payload boresight (nadir face)
 
 
@@ -83,6 +84,7 @@ class Onboard:
         self.recorder_used = cdh.recorder.used
         self.overwritten = cdh.recorder.overwritten % 65535
         self.event_count = cdh.events % 65535
+        self.time_state, self.pps_offset = cdh.time.state, cdh.time.offset
 
     @property
     def unit_failed_mask(self) -> int:
@@ -119,6 +121,14 @@ class Onboard:
         if not self.tlm.has_cov:
             return np.full(3, np.nan)
         return np.sqrt([self.tlm.cov[6 * i - i * (i - 1) // 2] for i in range(first, first + 3)])
+
+    @property
+    def gnss_pdop(self) -> float:
+        return float(self.frame.gnss_pdop) if self.frame.gnss_valid else np.nan
+
+    @property
+    def nav_sigma_r3(self) -> float:
+        return 3.0 * float(np.linalg.norm(self.tlm.nav_sigma[:3]))
 
     @property
     def sigma_att(self):
@@ -181,6 +191,12 @@ class Cdh:
         self.n_wheels, self.n_rods = len(cfg.wheels.wheels), len(cfg.magnetorquers.rods)
         self.defs = packet_set(self.n_wheels, self.n_rods)
         self.clock = OnboardClock(c.clock_drift_ppm)
+        # Beside the free-running counter that tags packets (Phase 6), a time service locked
+        # to the GNSS receiver's pulse: one run compares ground correlation with GNSS time.
+        rx = next((s for s in cfg.sensors if s.kind == 'gnss' and s.enabled), None)
+        a = cfg.orbital_elements.sma_km * 1e3
+        self.time = TimeService(c.time_service, c.clock_drift_ppm, 2.0 * np.pi * np.sqrt(a ** 3 / 3.986004418e14),
+                                rx.time_sigma_ns * 1e-9 if rx is not None else None, rng.spawn(1)[0])
         self.axis = antenna_axis(cfg)
         self.recorder = Recorder(c.recorder_kib * 1024)
         self.seq: Counter = Counter()
@@ -209,6 +225,7 @@ class Cdh:
         return True, next_t
 
     def sample(self, t, transmitting, tlm, frame, cmd, soc, p_in, load, rod_meas, wheel_on=()):
+        self.time.step(t, bool(frame.gnss_valid), bool(frame.gnss_fresh))
         stored, self._next_stored = self._due(t, self._next_stored, self.c.stored_period_s)
         rt, self._next_rt = self._due(t, self._next_rt, self.c.rt_period_s)
         rt = rt and transmitting

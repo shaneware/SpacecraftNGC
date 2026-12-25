@@ -178,7 +178,7 @@ def _bench(n: int = 2000):
     from ..verification import reference_config
     cfg = reference_config()
     target = CppProcess(cfg)
-    frame, command = SensorFrame(t=0.0, gnss_r=np.array([6.9e6, 0, 0])), GroundCommand(q_target=np.array([0, 0, 0, 1.0]))
+    frame, command = SensorFrame(t=0.0, sim_truth_r=np.array([6.9e6, 0, 0])), GroundCommand(q_target=np.array([0, 0, 0, 1.0]))
     for _ in range(50):
         target.step(frame, command)
     t0 = time.perf_counter()

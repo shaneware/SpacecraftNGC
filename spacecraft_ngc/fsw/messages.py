@@ -38,13 +38,16 @@ class KnowledgeSource(IntEnum):
     MEKF_MAG = 13
     MEKF_GYRO = 14
     MODEL_FIELD = 15
+    NAV_PRIOR = 16
+    NAV_GNSS = 17
+    NAV_PROPAGATED = 18
 
     @property
     def label(self) -> str:
         return _KNOWLEDGESOURCE_LABELS[self]
 
 
-_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only', 'onboard field model at the estimated attitude')
+_KNOWLEDGESOURCE_LABELS = ('truth', 'truth (no gyro)', 'truth (no magnetometer)', 'initialized from truth', 'gyro', 'magnetometer', 'star tracker', 'TRIAD', 'QUEST', 'dead reckoning', 'gyro, estimated bias removed', 'MEKF: star tracker update', 'MEKF: sun sensor update', 'MEKF: magnetometer only', 'MEKF: gyro propagation only', 'onboard field model at the estimated attitude', 'navigation: the uploaded state vector, no GNSS fix yet', 'navigation: filter on recent GNSS fixes', 'navigation: propagated, no recent GNSS fix')
 
 
 class EstimatorKind(IntEnum):
@@ -59,6 +62,19 @@ class EstimatorKind(IntEnum):
 
 
 _ESTIMATORKIND_LABELS = ('perfect knowledge (simulation truth)', 'sensor feedback, rate from gyro', 'MEKF: attitude and gyro bias')
+
+
+class NavKind(IntEnum):
+    """Where the flight software's position and velocity come from"""
+    TRUTH = 0
+    GNSS_EKF = 1
+
+    @property
+    def label(self) -> str:
+        return _NAVKIND_LABELS[self]
+
+
+_NAVKIND_LABELS = ('simulation truth (the orbit handed over, as before Phase 7)', 'an extended Kalman filter on GNSS fixes, propagated with gravity and J2 between fixes')
 
 
 class VectorMethod(IntEnum):
@@ -261,13 +277,16 @@ class FswEvent(IntEnum):
     PAYLOAD = 6
     UNIT_RESET = 7
     UNIT_RECOVERED = 8
+    NAV_SOURCE = 9
+    NAV_FIX_REJECTED = 10
+    NAV_RESET = 11
 
     @property
     def label(self) -> str:
         return _FSWEVENT_LABELS[self]
 
 
-_FSWEVENT_LABELS = ('none', 'system mode changed: arg = SystemMode, detail = Reason', 'ADCS mode changed: arg = AdcsMode, detail = Reason', 'command handled: arg = cmd_seq, detail = CommandStatus', 'fault detected: arg = Monitor, detail = Unit', 'faults cleared by ground command', 'payload power switched: arg = 1 on, 0 off', 'unit power-cycled by FDIR: arg = Unit', 'unit returned to use after its power cycle: arg = Unit')
+_FSWEVENT_LABELS = ('none', 'system mode changed: arg = SystemMode, detail = Reason', 'ADCS mode changed: arg = AdcsMode, detail = Reason', 'command handled: arg = cmd_seq, detail = CommandStatus', 'fault detected: arg = Monitor, detail = Unit', 'faults cleared by ground command', 'payload power switched: arg = 1 on, 0 off', 'unit power-cycled by FDIR: arg = Unit', 'unit returned to use after its power cycle: arg = Unit', 'navigation source changed: arg = KnowledgeSource', 'a GNSS fix failed the innovation gate (first of a run of rejections): arg = rejections so far, saturating at 255', 'navigation restarted from the GNSS fix after nav_reset_fixes rejections in a row')
 
 
 class InitStatus(IntEnum):
@@ -290,14 +309,14 @@ class InitStatus(IntEnum):
 _INITSTATUS_LABELS = ('accepted', 'control period not positive', 'an enum byte outside its range', 'more wheels than MAX_WHEELS', 'IGRF degree outside 1 to IGRF_NMAX', 'more rods than MAX_RODS', 'a limit, gain or threshold not positive where it must be', 'the initial ADCS mode is not allowed in the initial system mode', 'a sensor correction is not finite, or would make a sensor singular')
 
 
-_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???dddddddddddddddddddddddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddddBdddddddddddddddddddddddddddddddddddd?BBddddddddd?dddddddddddddddddddddddddddddddddddddddddddddddddddd??ddddddddddd?dBdddddddddddd')
+_FSWPARAMS = struct.Struct('<dddddddddddBddddddddddddddddddB????B???dddddddddddddddddddddddddddddddddddBBddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddBdddddddBdddddddddddddddddddddddddddddddddddd?BBddddddddd?dddddddddddddddddddddddddddddddddddddddddddddddddddd??ddddddddddd?dBddddddddddddBddddddddddddddddB')
 
 
 @dataclass
 class FswParams:
     """The flight parameter table, sent once before the first step.  The flight software reads its whole configuration from it: estimator, filter tuning, onboard field model, control law and gains."""
     MSG_ID: ClassVar[int] = 5
-    WIRE_SIZE: ClassVar[int] = 4694
+    WIRE_SIZE: ClassVar[int] = 4824
 
     dt: float = 0.0   # Control period: time between steps [s]
     epoch_jd: float = 0.0   # Julian date at t = 0: sets the onboard Sun ephemeris and Earth's rotation angle [day]
@@ -398,6 +417,20 @@ class FswParams:
     fdir_mag_norm_time: float = 0.0   # Field strength off the model for this long: failed [s]
     fdir_star_reset_time: float = 0.0   # Star tracker isolated: hold its power off this long, then watch for solutions (clears a latch-up) [s]
     fdir_drag_time: float = 0.0   # Time constant of the wheel-drag filter reported in telemetry [s]
+    nav_kind: NavKind = NavKind.TRUTH   # Navigation: where position and velocity come from
+    nav_r0: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Navigation: uploaded position at t = 0, ECI (the launch provider's state vector) [m]
+    nav_v0: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Navigation: uploaded velocity at t = 0, ECI [m/s]
+    nav_sigma_r0: float = 0.0   # Navigation: 1σ per axis of nav_r0 [m]
+    nav_sigma_v0: float = 0.0   # Navigation: 1σ per axis of nav_v0 [m/s]
+    nav_sigma_r: float = 0.0   # Navigation: GNSS position noise (white part) assumed by the filter, 1σ per axis [m]
+    nav_sigma_b: float = 0.0   # Navigation: GNSS slowly varying position error, 1σ per axis (a filter state) [m]
+    nav_tau_b: float = 0.0   # Navigation: time constant of that error [s]
+    nav_pdop_ref: float = 0.0   # Navigation: PDOP at which nav_sigma_r and nav_sigma_v hold; a fix's noise is scaled by its PDOP over this
+    nav_sigma_v: float = 0.0   # Navigation: GNSS velocity noise assumed by the filter, 1σ per axis [m/s]
+    nav_accel_noise: float = 0.0   # Navigation: process noise, unmodelled acceleration (drag, higher harmonics) [m/s²/√Hz]
+    nav_gate: float = 0.0   # Navigation: largest NIS (6 dof) a fix may have and be used
+    nav_fix_timeout: float = 0.0   # Navigation: no fix used for this long and the solution is reported as propagated [s]
+    nav_reset_fixes: int = 0   # Navigation: this many rejected fixes in a row and the filter restarts from the fix
 
     def pack(self) -> bytes:
         return _FSWPARAMS.pack(
@@ -500,6 +533,20 @@ class FswParams:
             self.fdir_mag_norm_time,
             self.fdir_star_reset_time,
             self.fdir_drag_time,
+            int(self.nav_kind),
+            *self.nav_r0,
+            *self.nav_v0,
+            self.nav_sigma_r0,
+            self.nav_sigma_v0,
+            self.nav_sigma_r,
+            self.nav_sigma_b,
+            self.nav_tau_b,
+            self.nav_pdop_ref,
+            self.nav_sigma_v,
+            self.nav_accel_noise,
+            self.nav_gate,
+            self.nav_fix_timeout,
+            self.nav_reset_fixes,
         )
 
     @classmethod
@@ -605,6 +652,20 @@ class FswParams:
             fdir_mag_norm_time=v[603],
             fdir_star_reset_time=v[604],
             fdir_drag_time=v[605],
+            nav_kind=NavKind(v[606]),
+            nav_r0=np.array(v[607:610]),
+            nav_v0=np.array(v[610:613]),
+            nav_sigma_r0=v[613],
+            nav_sigma_v0=v[614],
+            nav_sigma_r=v[615],
+            nav_sigma_b=v[616],
+            nav_tau_b=v[617],
+            nav_pdop_ref=v[618],
+            nav_sigma_v=v[619],
+            nav_accel_noise=v[620],
+            nav_gate=v[621],
+            nav_fix_timeout=v[622],
+            nav_reset_fixes=v[623],
         )
 
 
@@ -632,14 +693,14 @@ class FswInitResult:
         )
 
 
-_SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??dddd??dddBdddddd?ddddddddddddddddddddddd')
+_SENSORFRAME = struct.Struct('<d??dddddd??ddd??ddd??dddd??dddBdddddd?ddddddd??dddddddBddddddddddddddddd')
 
 
 @dataclass
 class SensorFrame:
     """Everything the flight computer reads in one step: the latest sample from each sensor, wheel tachometers, navigation."""
     MSG_ID: ClassVar[int] = 1
-    WIRE_SIZE: ClassVar[int] = 404
+    WIRE_SIZE: ClassVar[int] = 471
 
     t: float = 0.0   # Flight-computer time since the epoch [s]
     imu_valid: bool = False   # IMU sample usable
@@ -663,11 +724,18 @@ class SensorFrame:
     rod_valid: bool = False   # Rod current-sense readings usable
     rod_m_meas: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Dipole of each rod along its axis, from its driver's current sense (last step's output) [A·m²]
     eps_soc: float = 0.0   # Battery state of charge, 0 to 1, from the power system
-    gnss_r: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Position, ECI.  No GNSS receiver model yet: the true orbit is passed (a receiver's ~10 m error is negligible here) [m]
-    gnss_v: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Velocity, ECI (true orbit, as gnss_r) [m/s]
+    gnss_valid: bool = False   # GNSS receiver has a fix
+    gnss_fresh: bool = False   # A new fix arrived since the last step
+    gnss_t: float = 0.0   # Fix epoch, GNSS time since the epoch: earlier than t by the receiver's latency [s]
+    gnss_r: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Antenna position at the fix epoch, Earth-fixed (ECEF) [m]
+    gnss_v: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Antenna velocity at the fix epoch, Earth-fixed (relative to the rotating Earth) [m/s]
+    gnss_sats: int = 0   # Satellites used in the fix
+    gnss_pdop: float = 0.0   # Position dilution of precision of the fix: the noise grows in proportion
     sim_truth_q: np.ndarray = field(default_factory=lambda: np.zeros(4))   # SIMULATION ONLY: true attitude.  Lets 'perfect knowledge' and per-sensor feedback switches run behind this interface; flight builds never read it
     sim_truth_omega: np.ndarray = field(default_factory=lambda: np.zeros(3))   # SIMULATION ONLY: true body rate [rad/s]
     sim_truth_B: np.ndarray = field(default_factory=lambda: np.zeros(3))   # SIMULATION ONLY: true field, body axes [T]
+    sim_truth_r: np.ndarray = field(default_factory=lambda: np.zeros(3))   # SIMULATION ONLY: true position, ECI.  Read only with nav_kind TRUTH [m]
+    sim_truth_v: np.ndarray = field(default_factory=lambda: np.zeros(3))   # SIMULATION ONLY: true velocity, ECI [m/s]
 
     def pack(self) -> bytes:
         return _SENSORFRAME.pack(
@@ -693,11 +761,18 @@ class SensorFrame:
             self.rod_valid,
             *self.rod_m_meas,
             self.eps_soc,
+            self.gnss_valid,
+            self.gnss_fresh,
+            self.gnss_t,
             *self.gnss_r,
             *self.gnss_v,
+            self.gnss_sats,
+            self.gnss_pdop,
             *self.sim_truth_q,
             *self.sim_truth_omega,
             *self.sim_truth_B,
+            *self.sim_truth_r,
+            *self.sim_truth_v,
         )
 
     @classmethod
@@ -726,11 +801,18 @@ class SensorFrame:
             rod_valid=v[37],
             rod_m_meas=np.array(v[38:44]),
             eps_soc=v[44],
-            gnss_r=np.array(v[45:48]),
-            gnss_v=np.array(v[48:51]),
-            sim_truth_q=np.array(v[51:55]),
-            sim_truth_omega=np.array(v[55:58]),
-            sim_truth_B=np.array(v[58:61]),
+            gnss_valid=v[45],
+            gnss_fresh=v[46],
+            gnss_t=v[47],
+            gnss_r=np.array(v[48:51]),
+            gnss_v=np.array(v[51:54]),
+            gnss_sats=v[54],
+            gnss_pdop=v[55],
+            sim_truth_q=np.array(v[56:60]),
+            sim_truth_omega=np.array(v[60:63]),
+            sim_truth_B=np.array(v[63:66]),
+            sim_truth_r=np.array(v[66:69]),
+            sim_truth_v=np.array(v[69:72]),
         )
 
 
@@ -821,14 +903,14 @@ class ActuatorCommand:
         )
 
 
-_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddBBBdddddddddddddddd??????????????????ddddddBBBBBBBBBBBBBBB')
+_TELEMETRY = struct.Struct('<ddddddddddBBBddd?ddddddddddddddddddddddBBBdddddddddddddddd??????????????????ddddddddddddBddddddddBBBBBBBBBBBBBBBB')
 
 
 @dataclass
 class Telemetry:
     """What the flight software believes, and where each belief came from."""
     MSG_ID: ClassVar[int] = 4
-    WIRE_SIZE: ClassVar[int] = 496
+    WIRE_SIZE: ClassVar[int] = 610
 
     q_est: np.ndarray = field(default_factory=lambda: np.zeros(4))   # Estimated attitude, body to ECI, [x y z w]
     omega_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Estimated body rate [rad/s]
@@ -853,6 +935,13 @@ class Telemetry:
     payload_on: bool = False   # Payload powered
     unit_failed: np.ndarray = field(default_factory=lambda: np.zeros(17, dtype=bool))   # Unit isolated by FDIR, indexed by Unit
     wheel_drag: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Torque each wheel fails to deliver, against its spin, low-pass filtered: bearing drag for trending [N·m]
+    r_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Navigation: estimated position, ECI [m]
+    v_est: np.ndarray = field(default_factory=lambda: np.zeros(3))   # Navigation: estimated velocity, ECI [m/s]
+    nav_source: KnowledgeSource = KnowledgeSource.TRUTH   # Source of r_est and v_est
+    nav_sigma: np.ndarray = field(default_factory=lambda: np.zeros(6))   # Navigation: 1σ of [position (3), velocity (3)] from the filter covariance, ECI axes [m, m/s]
+    nav_nis: float = 0.0   # Navigation: NIS of this step's fix (6 dof; 0 if none)
+    nav_fix_age: float = 0.0   # Navigation: time since the last fix the filter used [s]
+    nav_rejected: int = 0   # Navigation: fixes rejected in a row, saturating at 255
     cmd_last_seq: int = 0   # Sequence number of the last command handled
     cmd_last_status: CommandStatus = CommandStatus.NONE   # What happened to it
     queue_depth: int = 0   # Commands waiting in the onboard queue
@@ -885,6 +974,13 @@ class Telemetry:
             self.payload_on,
             *self.unit_failed,
             *self.wheel_drag,
+            *self.r_est,
+            *self.v_est,
+            int(self.nav_source),
+            *self.nav_sigma,
+            self.nav_nis,
+            self.nav_fix_age,
+            self.nav_rejected,
             self.cmd_last_seq,
             int(self.cmd_last_status),
             self.queue_depth,
@@ -920,10 +1016,17 @@ class Telemetry:
             payload_on=v[58],
             unit_failed=np.array(v[59:76], dtype=bool),
             wheel_drag=np.array(v[76:82]),
-            cmd_last_seq=v[82],
-            cmd_last_status=CommandStatus(v[83]),
-            queue_depth=v[84],
-            event_kind=np.array(v[85:89], dtype=int),
-            event_arg=np.array(v[89:93], dtype=int),
-            event_detail=np.array(v[93:97], dtype=int),
+            r_est=np.array(v[82:85]),
+            v_est=np.array(v[85:88]),
+            nav_source=KnowledgeSource(v[88]),
+            nav_sigma=np.array(v[89:95]),
+            nav_nis=v[95],
+            nav_fix_age=v[96],
+            nav_rejected=v[97],
+            cmd_last_seq=v[98],
+            cmd_last_status=CommandStatus(v[99]),
+            queue_depth=v[100],
+            event_kind=np.array(v[101:105], dtype=int),
+            event_arg=np.array(v[105:109], dtype=int),
+            event_detail=np.array(v[109:113], dtype=int),
         )

@@ -349,9 +349,66 @@ class StarTrackerLatchup(Fault):
         return _LatchupRun(self)
 
 
+class _WindowRun(FaultRun):
+    """A fault that ends: active from start_s for duration_s."""
+
+    def active(self, t):
+        return self.fault.start_s <= t < self.fault.start_s + self.fault.duration_s
+
+
+class _GnssOutageRun(_WindowRun):
+    def reading(self, kind, reading):
+        if kind == 'gnss' and self.active(reading.t):
+            return Reading(reading.t, {'sats': 0}, valid=False, reason='no fix (injected outage)')
+        return reading
+
+
+@dataclass(frozen=True)
+class GnssOutage(Fault):
+    key = 'gnss_outage'
+    topic = 'orbit_propagation'
+    label = 'GNSS outage'
+    detail = ('The receiver gives no fix for a while (a receiver reset, interference, a firmware hang).  No monitor '
+              'trips: navigation propagates its last estimate with gravity and J2, reports itself as propagated, '
+              'and its covariance grows.  When fixes return the filter takes them in.')
+
+    duration_s: float = param(5700.0, 'Duration (s)', hint='  ← one orbit is 5,677 s')
+
+    def start(self, cfg):
+        return _GnssOutageRun(self)
+
+
+class _GnssJumpRun(_WindowRun):
+    def reading(self, kind, reading):
+        if kind != 'gnss' or not reading.valid or not self.active(reading.t):
+            return reading
+        f = self.fault
+        values = dict(reading.values)
+        values['r'] = values['r'] + f.jump_m * np.asarray(f.direction, float) / np.linalg.norm(f.direction)
+        return Reading(reading.t, values)
+
+
+@dataclass(frozen=True)
+class GnssPositionJump(Fault):
+    key = 'gnss_position_jump'
+    topic = 'onboard_navigation'
+    label = 'GNSS bad solution'
+    detail = ('Every fix is offset by a fixed vector for a while (a bad ephemeris upload, a satellite with a clock '
+              'fault, multipath).  The innovation gate should reject the fixes, so navigation propagates and '
+              'reports NAV_FIX_REJECTED; after nav_reset_fixes rejections in a row it restarts from the fixes.')
+
+    jump_m: float = param(500.0, 'Offset (m)')
+    direction: tuple = (1.0, 0.0, 0.0)           # Earth-fixed
+    duration_s: float = param(30.0, 'Duration (s)',
+                              hint='  ← past 60 fixes the filter restarts on the bad fixes, then again after')
+
+    def start(self, cfg):
+        return _GnssJumpRun(self)
+
+
 FAULT_TYPES: tuple[type[Fault], ...] = (WheelFailure, StarTrackerLoss, GyroFailure, MagnetometerStuck,
                                         ExternalTorque, WheelFriction, GyroBiasJump, StuckRod,
-                                        MagnetometerSaturation, StarTrackerLatchup)
+                                        MagnetometerSaturation, StarTrackerLatchup, GnssOutage, GnssPositionJump)
 FAULTS_BY_KEY = {f.key: f for f in FAULT_TYPES}
 
 

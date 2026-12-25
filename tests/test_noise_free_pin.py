@@ -9,6 +9,9 @@ streams, so noisy runs are not comparable across that change.
 
   python -m unittest tests.test_noise_free_pin
   python tests/test_noise_free_pin.py --capture      # rewrite tests/golden/noise_free.npz
+
+Recaptured in Phase 7 for J2 in the truth orbit and GNSS navigation on board.  With J2
+switched off and navigation handed the truth, every array matched the earlier capture.
 """
 
 import sys

@@ -224,6 +224,11 @@ def mission_config(cfg, first: int = 1, last: int = 5, **ops_kw):
     ph = PHASE_BY_NUMBER[first]
     modes = replace(cfg.modes or ModeConfig(), initial_system_mode=ph.system.name, initial_adcs_mode=ph.adcs.name)
     cfg = replace(cfg, modes=modes, ground=MissionOperations(first, last, **ops_kw))
+    if first == 1:
+        # Separation: the receiver was off through launch, so it starts cold (no almanac, no
+        # time, no position) and navigation runs on the uploaded state vector until its first fix.
+        cfg = replace(cfg, sensors=tuple(replace(s, cold_start=True) if s.kind == 'gnss' else s
+                                         for s in cfg.sensors))
     q0, omega0 = start_state(cfg, first)
     caps = sum(PHASE_BY_NUMBER[n].cap_orbits for n in range(first, last + 1))
     return replace(cfg, q0=np.asarray(q0, float), omega0=np.asarray(omega0, float),

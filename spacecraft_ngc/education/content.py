@@ -709,6 +709,10 @@ from .anomaly_topics import ANOMALY_TOPICS  # noqa: E402  (fault signatures, tre
 
 TOPICS.update(ANOMALY_TOPICS)
 
+from .navigation_topics import NAVIGATION_TOPICS  # noqa: E402  (orbit filter, GNSS errors, propagation, GNSS time)
+
+TOPICS.update(NAVIGATION_TOPICS)
+
 
 def get_topic_list() -> list[tuple[str, str, str]]:
     """Return list of (key, icon, title) for all topics."""

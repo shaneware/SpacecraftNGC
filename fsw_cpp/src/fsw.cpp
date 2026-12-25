@@ -9,6 +9,7 @@ namespace {
 
 // Knowledge into the telemetry fields every mode reports.  Declared here, defined at the end.
 void fill_knowledge(const Knowledge& k, Telemetry& telemetry);
+void fill_navigation(const NavSolution& nav, Telemetry& telemetry);
 
 // True if an enum's underlying byte names one of its values.  `last` is the highest value.
 // A template works for every enum type; the compiler generates one copy per type used.
@@ -66,6 +67,10 @@ InitStatus Fsw::init(const FswParams& p) {
     if (!in_range(p.estimator, EstimatorKind::MEKF) || !in_range(p.vector_method, VectorMethod::TRIAD) ||
         !in_range(p.field_model, FieldModelKind::FIXED_DIPOLE) || !in_range(p.control, ControlLawKind::WHEEL_POINTING))
         return InitStatus::BAD_ENUM;
+    if (!in_range(p.nav_kind, NavKind::GNSS_EKF)) return InitStatus::BAD_ENUM;
+    // The navigator divides by these; a zero would put infinity in every fix's weight.
+    if (p.nav_kind == NavKind::GNSS_EKF && (!(p.nav_tau_b > 0.0) || !(p.nav_pdop_ref > 0.0)))
+        return InitStatus::BAD_LIMIT;
     if (p.n_wheels > MAX_WHEELS) return InitStatus::TOO_MANY_WHEELS;
     if (p.n_rods > MAX_RODS) return InitStatus::TOO_MANY_RODS;
     if (!calibration_ok(p)) return InitStatus::BAD_CALIBRATION;
@@ -88,17 +93,18 @@ InitStatus Fsw::init(const FswParams& p) {
     field_ = field;
     rate_from_gyro_.init(p, field_);   // takes the address of the member, which lives as long as *this
     mekf_.init(p, field_);
+    navigator_.init(p);
     controller_.init(p);
     actuators_.init(p);
     modes_.init(params_, field_);      // params_, the member copy: `p` may not outlive this call
     return InitStatus::OK;
 }
 
-Knowledge Fsw::estimate(const SensorFrame& frame) {
+Knowledge Fsw::estimate(const SensorFrame& frame, const Vec3& r_eci) {
     switch (params_.estimator) {
         case EstimatorKind::PERFECT: return perfect_knowledge(frame);
-        case EstimatorKind::RATE_FROM_GYRO: return rate_from_gyro_.step(frame, params_.dt);
-        case EstimatorKind::MEKF: return mekf_.step(frame, params_.dt);
+        case EstimatorKind::RATE_FROM_GYRO: return rate_from_gyro_.step(frame, params_.dt, r_eci);
+        case EstimatorKind::MEKF: return mekf_.step(frame, params_.dt, r_eci);
     }
     return perfect_knowledge(frame);   // not reached: init() rejected other values
 }
@@ -113,19 +119,29 @@ void Fsw::step(const SensorFrame& frame, const GroundCommand& command, ActuatorC
     correct_sensors(params_, corrected);
     if (params_.modes_enabled) {
         modes_.mask(corrected);       // isolated units never reach the estimator
-        k = estimate(corrected);
+        // Navigation first: the attitude estimator evaluates the field model at its position.
+        const NavSolution nav = navigator_.step(frame);
+        k = estimate(corrected, nav.r);
         fill_knowledge(k, telemetry);
+        fill_navigation(nav, telemetry);
         // FDIR gets the raw frame: it judges the hardware, not the ground's corrections.
-        modes_.step(frame, corrected, k, command, actuators, telemetry);
+        modes_.step(frame, corrected, k, navigator_, nav, command, actuators, telemetry);
         return;
     }
-    k = estimate(corrected);
-    step_direct(corrected, command, k, actuators, telemetry);
+    const NavSolution nav = navigator_.step(corrected);
+    k = estimate(corrected, nav.r);
+    step_direct(corrected, command, k, nav, actuators, telemetry);
     fill_knowledge(k, telemetry);
+    fill_navigation(nav, telemetry);
+    // Without the mode manager the navigator's events are the only ones.
+    for (std::size_t i = 0; i < navigator_.n_events() && i < telemetry.event_kind.size(); ++i) {
+        telemetry.event_kind[i] = navigator_.events()[i].kind;
+        telemetry.event_arg[i] = navigator_.events()[i].arg;
+    }
 }
 
 void Fsw::step_direct(const SensorFrame& frame, const GroundCommand& command, const Knowledge& k,
-                      ActuatorCommand& actuators, Telemetry& telemetry) {
+                      const NavSolution& nav, ActuatorCommand& actuators, Telemetry& telemetry) {
     // Stored wheel momentum in body axes: h = Σ axis_i · h_i, from the tachometers.
     // Never index past what both the table and the frame say is fitted.
     const std::size_t n = std::min<std::size_t>({frame.n_wheels, params_.n_wheels, MAX_WHEELS});
@@ -152,7 +168,7 @@ void Fsw::step_direct(const SensorFrame& frame, const GroundCommand& command, co
     if (frame.css_valid) inputs.sun = vec3(frame.css_s);
     else if (frame.sun_valid) inputs.sun = vec3(frame.sun_s);
     inputs.has_r = true;                       // navigation: the position for feedforward
-    inputs.r = vec3(frame.gnss_r);
+    inputs.r = nav.r;
     const ControlOutput u = controller_.step(inputs);
     store(u.tau_int, telemetry.tau_int);
     store(u.tau_ff, telemetry.tau_ff);
@@ -184,6 +200,16 @@ void fill_knowledge(const Knowledge& k, Telemetry& telemetry) {
         for (Eigen::Index j = i; j < 6; ++j) telemetry.cov[idx++] = k.has_cov ? k.P(i, j) : 0.0;
     telemetry.nis = k.nis;
     telemetry.nis_dof = k.nis_dof;
+}
+
+void fill_navigation(const NavSolution& nav, Telemetry& telemetry) {
+    store(nav.r, telemetry.r_est);
+    store(nav.v, telemetry.v_est);
+    telemetry.nav_source = nav.source;
+    telemetry.nav_sigma = nav.sigma;    // std::array assigns element by element
+    telemetry.nav_nis = nav.nis;
+    telemetry.nav_fix_age = nav.fix_age;
+    telemetry.nav_rejected = nav.rejected;
 }
 
 }  // namespace

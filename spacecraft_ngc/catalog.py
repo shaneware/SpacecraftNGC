@@ -27,7 +27,7 @@ class Spec:
 @dataclass(frozen=True)
 class Datasheet:
     product: str           # "Vendor Model", shown to the user
-    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'css' | 'wheel' | 'torque_rod' | 'imager'
+    kind: str              # 'imu' | 'magnetometer' | 'star_tracker' | 'sun_sensor' | 'css' | 'gnss' | 'wheel' | 'torque_rod' | 'imager'
     specs: dict = field(default_factory=dict)   # key -> Spec
     summary: str = ''
 
@@ -56,6 +56,9 @@ AERO_VISTA_CAL = 'https://gi.copernicus.org/articles/12/201/2023/'
 NSS_ROD = 'https://www.cubesatshop.com/wp-content/uploads/2016/06/NewSpace-Magnetorquer-Rod_7b.pdf'
 CSS_CLASS = 'class-typical coarse sun sensor performance (photodiodes with cosine response); no single product'
 SIMERA_MS100 = 'https://simera-sense.com/products/multiscape100/'
+NOVATEL_OEM719 = 'https://docs.novatel.com/OEM7/Content/Technical_Specs_Receiver/OEM719_Performance_Specs.htm'
+GNSS_LEO = ('class-typical for single-frequency receivers in LEO: ionosphere and broadcast-ephemeris errors '
+            'dominate and vary over minutes; no single source')
 
 
 DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
@@ -150,6 +153,22 @@ DATASHEETS: dict[str, Datasheet] = {d.product: d for d in [
             'power_imaging_W': Spec(7.0, 'W', SIMERA_MS100, 'imaging mode, 1,400 mA at 5 V'),
             'power_idle_W': Spec(3.25, 'W', SIMERA_MS100, 'idle mode, 650 mA at 5 V'),
             'mass_kg': Spec(1.26, 'kg', SIMERA_MS100, '±5%'),
+        }),
+    Datasheet(
+        product='NovAtel OEM719 (space-licensed firmware)', kind='gnss',
+        summary='Multi-frequency GNSS receiver card flown on CubeSats.  The commercial firmware stops above '
+                '600 m/s (export licensing); in orbit (7.6 km/s) a space-licensed firmware is needed.',
+        specs={
+            'position_rms_m': Spec(1.5, 'm RMS', NOVATEL_OEM719, 'single point L1, ideal open sky'),
+            'velocity_rms_mps': Spec(0.03, 'm/s RMS', NOVATEL_OEM719, 'upper bound (<0.03)'),
+            'time_rms_ns': Spec(5.0, 'ns RMS', NOVATEL_OEM719, 'upper bound (<5 ns), RF and antenna delay excluded'),
+            'ttff_cold_s': Spec(34.0, 's', NOVATEL_OEM719, 'upper bound; no almanac, ephemeris, position or time'),
+            'ttff_hot_s': Spec(20.0, 's', NOVATEL_OEM719, 'upper bound; almanac, recent ephemeris, position, time'),
+            'reacquisition_s': Spec(0.5, 's', NOVATEL_OEM719, 'L1, typical'),
+            'max_rate_hz': Spec(100.0, 'Hz', NOVATEL_OEM719, 'position output'),
+            'error_correlation_s': Spec(600.0, 's', GNSS_LEO, 'time constant of the slowly varying error',
+                                        verified=False),
+            'latency_s': Spec(0.1, 's', GNSS_LEO, 'fix epoch to message arrival', verified=False),
         }),
 ]}
 

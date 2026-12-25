@@ -75,6 +75,7 @@ add_library(ngc_fsw_lib STATIC
     src/pointing.cpp
     src/allocation.cpp
     src/guidance.cpp
+    src/navigation.cpp
     src/commands.cpp
     src/fdir.cpp
     src/modes.cpp
@@ -101,7 +102,8 @@ add_executable(ngc_fsw_tests
     tests/test_mekf.cpp
     tests/test_control_laws.cpp
     tests/test_modes.cpp
-    tests/test_fsw.cpp)
+    tests/test_fsw.cpp
+    tests/test_navigation.cpp)
 target_link_libraries(ngc_fsw_tests PRIVATE ngc_fsw_lib GTest::gtest_main)
 target_compile_options(ngc_fsw_tests PRIVATE ${NGC_WARNINGS})
 include(GoogleTest)

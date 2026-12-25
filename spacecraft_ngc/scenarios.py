@@ -338,6 +338,16 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         faults={'wheel_failure': {'start_s': 600.0}},
         orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus),
     Scenario(
+        f'{_REF.name} mission: a GNSS outage in nadir pointing',
+        'Phase 4 with the receiver giving no fix for 40 minutes from t = 10 min.  Nothing trips: '
+        'navigation propagates its orbit with gravity and J2 and says so (NAV_SOURCE), its 3σ '
+        'grows, and the C&DH clock holds GNSS time on its learned crystal rate.  Open Flight → '
+        'Navigation: the orbit error against the reported 3σ, the satellites, and the clock error '
+        'in holdover.  The ground sees it in the NAV packet and on the Trends page.',
+        estimator='mekf', layout='RefSat-6 flight layout', mission=[4, 4],
+        faults={'gnss_outage': {'start_s': 600.0, 'duration_s': 2400.0}},
+        orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus),
+    Scenario(
         'ConOps quick look (perfect knowledge)',
         'Quick fidelity, ideal knowledge: a fast first answer to "how long does detumbling '
         'take?" before adding sensor realism.',
