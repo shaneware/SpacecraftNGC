@@ -1,5 +1,5 @@
 """
-The Design page: actuator sizing (analysis/sizing.py) and the gain trade
+The design figure for the report: actuator sizing (analysis/sizing.py) or the gain trade
 (analysis/gain_design.py), whichever the last analysis produced.
 
     Sizing: margin of each demand, against the Phase A/B/C lines
@@ -16,7 +16,6 @@ OK, SHORT = '#a6e3a1', '#f38ba8'
 PHASE_COLOURS = {'A': '#f9e2af', 'B': '#fab387', 'C': '#89b4fa'}
 ZETA_COLOURS = ('#89b4fa', '#a6e3a1', '#f9e2af', '#cba6f7', '#fab387')
 
-
 def draw(fig, sizing, gains, style, legend):
     """Draw whatever is present on fig.  `style(ax, title, ylabel)` and `legend(ax)` are the page's helpers."""
     fig.clear()
@@ -29,7 +28,6 @@ def draw(fig, sizing, gains, style, legend):
         k += 1
     if gains is not None:
         _gains(axes[k], gains, style, legend)
-
 
 def _sizing(ax, s, style, legend):
     style(ax, f'Actuator margin, Phase {s.phase}', '')
@@ -48,7 +46,6 @@ def _sizing(ax, s, style, legend):
     ax.set_xlabel(f'margin = capability / demand − 1 (%), log scale; GSFC-STD-1000 rule 1.31\n{s.wheel}; {s.rod}',
                   color=TEXT, fontsize=6)
     legend(ax, loc='lower right')
-
 
 def _gains(ax, tr, style, legend):
     best, base = tr.best, tr.baseline

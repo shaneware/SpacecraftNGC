@@ -1,7 +1,7 @@
 """
 Analyses the GUI can run.  To add one: subclass `base.Analysis` in a new module,
 declare its parameters with `params.param`, and append the class to ANALYSES.
-The GUI adds a button for it, and a Sim Config tab when it has parameters.
+The GUI adds a card for it in the Analyses panel, with its parameters, and an entry in the Run menu.
 """
 
 from .base import Analysis, AnalysisResult, Band

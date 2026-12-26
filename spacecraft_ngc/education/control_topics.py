@@ -130,7 +130,7 @@ CONTROL_TOPICS = {
                     "work together: feedforward for what you know, integral for what you do not.\n\n"
                     "Measured on RefSat-6 (one orbit, perfect knowledge): PID 0.029°; PID with "
                     "both feedforward terms and a correct dipole 0.0098°.  Both are off by default; "
-                    "turn them on in Sim Config → Mission → Mode Manager, Guidance and FDIR."
+                    "turn them on in the Mission panel, under the mode manager's guidance settings."
                 ),
                 "key_points": [
                     "Feedforward cancels a predicted torque before it causes an error.",
@@ -245,7 +245,7 @@ CONTROL_TOPICS = {
             "  Kd = 2.00e-2 / 2.37e-2 / 1.47e-2 N·m·s/rad\n\n"
             "Nearly equal Kp across axes with unequal inertia: the closed-loop\n"
             "frequency √(Kp/I) is highest on the light z axis.\n\n"
-            "Try it: Sim Config → Control → LQR Pointing; halve 'Acceptable torque'\n"
+            "Try it: Control panel → LQR Pointing (reaction wheels); halve 'Acceptable torque'\n"
             "and run Linear Analysis.  Crossover falls, margins grow, the hold error rises."
         ),
     },
@@ -420,8 +420,8 @@ CONTROL_TOPICS = {
                     "  10 Hz  +41.7 dB      2 Hz  +27.7 dB\n"
                     "   5 Hz  +35.7 dB      1 Hz  +21.7 dB      0.5 Hz  +15.7 dB\n\n"
                     "This is why the rate is a design parameter, and why ADCS-014 checks every "
-                    "rate the simulator offers.  Set it per run in Sim Config → Orbit → "
-                    "Flight-software rate.  The LQR gains are recomputed for the new step; the PID "
+                    "rate the simulator offers.  Set it per run in the Control panel → "
+                    "Flight software → Rate.  The LQR gains are recomputed for the new step; the PID "
                     "pole placement is continuous-time and keeps its gains."
                 ),
                 "key_points": [

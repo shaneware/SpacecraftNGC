@@ -372,7 +372,7 @@ OPERATIONS_TOPICS = {
             {
                 "heading": "Fault injection in this simulator",
                 "body": (
-                    "Faults are toggled per run (Faults tab).  Each has a start time and its own "
+                    "Faults are switched on per run (Faults panel).  Each has a start time and its own "
                     "parameters: gyro failure, star-tracker loss, stuck magnetometer, failed or "
                     "seized wheel, and an external torque.  They act on the truth side, so the FSW "
                     "sees only what a real spacecraft would: bad readings, a wheel that does not "

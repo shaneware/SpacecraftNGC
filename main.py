@@ -1,21 +1,19 @@
 """
-SpacecraftNGC — 6U CubeSat Attitude Control Educational Simulator
-=================================================================
+SpacecraftNGC: GNC for a 6U Earth-imaging CubeSat, as an educational simulator.
 
-Entry point.  Run this file to launch the GUI application.
+  python main.py                 open the web GUI in your browser (http://127.0.0.1:8080)
+  python main.py --port 9000     on another port
+  python main.py --hosted        as a public demo (per-visitor limits, no C++ target)
 
-  python main.py
-
-Requirements: numpy, scipy, matplotlib  (see requirements.txt)
+Same as `python -m spacecraft_ngc.web`.  Requirements: requirements.txt.
 """
 
-import sys
 import os
+import sys
 
-# Ensure the project root is on the path
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from spacecraft_ngc.gui.app import launch
+from spacecraft_ngc.web.__main__ import main
 
 if __name__ == '__main__':
-    launch()
+    sys.exit(main())

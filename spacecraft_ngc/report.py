@@ -100,7 +100,7 @@ def section_requirements(rep: Report, fast: bool, log):
 
 
 def section_pointing(rep: Report):
-    from .gui import pointing_page
+    from .figures import pointing as pointing_page
     from .analysis.pointing_budget import RATE_REQ_DEG_S, RPE_REQ_DEG
     from .verification import _imaging_budget, _imaging_ensemble
     b, _ = _imaging_budget()
@@ -125,7 +125,7 @@ def section_pointing(rep: Report):
 def section_control(rep: Report, log):
     from .analysis.gain_design import design_gains
     from .analysis.linear import analyze
-    from .gui import design_page, frequency_page
+    from .figures import design as design_page, frequency as frequency_page
     from .fsw.modes import ModeConfig
     from .verification import flight_config
     cfg = flight_config(modes=ModeConfig())        # the mode manager's pointing law, as ADCS-014 analyzes it
@@ -151,7 +151,7 @@ def section_control(rep: Report, log):
 
 def section_sizing(rep: Report, log):
     from .analysis.sizing import size_actuators
-    from .gui import design_page
+    from .figures import design as design_page
     from .verification import flight_config
     log('sizing: one orbit of disturbances and a detumble')
     s = size_actuators(flight_config(), 'B')

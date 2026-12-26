@@ -212,11 +212,11 @@ def imaging_pass(cfg: SimConfig, off_nadir_deg: float = 8.0, duration_s: float =
     from ..ops.phases import mission_config
     from ..ops.segment import Scripted, ScriptedGround
     if cfg.payload is None:
-        raise ValueError('The pointing budget needs an imager: Sim Config → Mission → layout '
+        raise ValueError('The pointing budget needs an imager: Bus panel → Hardware layout '
                          '"RefSat-6 flight layout".')
     if not cfg.wheels.wheels:
         raise ValueError('The pointing budget needs reaction wheels (the flight layout has them).')
-    if cfg.modes is None and isinstance(cfg.control, WheelPointing):      # fly the law chosen on the Control tab
+    if cfg.modes is None and isinstance(cfg.control, WheelPointing):      # fly the law chosen in the Control panel
         cfg = replace(cfg, modes=ModeConfig().with_pointing(cfg.control))
     base = mission_config(cfg, 4, 4)
     limit = base.modes.max_off_nadir_deg

@@ -50,7 +50,7 @@ SENSOR_TOPICS = {
                     "  • PD pointing's damping term −Kd·ω pushes against the bias, and the "
                     "proportional term balances it with a standing attitude error of about "
                     "2·Kd·b/Kp.  With the wheel-PD defaults that is ~1°.\n\n"
-                    "Open Sensors & Estimation after a run: the middle plot shows the rate error "
+                    "Open the Estimation page after a run: its rate-error chart shows the rate error "
                     "flight software lived with, next to the true bias (dashed)."
                 ),
                 "key_points": [
@@ -165,8 +165,8 @@ SENSOR_TOPICS = {
                     "Run the scenario 'Magnetometer next to the torque rods'.  It enables "
                     "'Sampled while rods are on', so each reading includes every rod's dipole "
                     "field at the magnetometer's mount.  Detumbling stalls.  Turn the option "
-                    "off (Sim Config → Sensors) to model duty cycling, or move the "
-                    "magnetometer away from the rods (Spacecraft → Sensors → Edit Placement) "
+                    "off (Sensors panel → the magnetometer's error model) to model duty cycling, or move the "
+                    "magnetometer away from the rods (Sensors panel, or click a face in the 3D view) "
                     "and compare."
                 ),
                 "key_points": [
@@ -218,7 +218,7 @@ SENSOR_TOPICS = {
                     "star tracker until it is detumbled.\n\n"
                     "With an inertially fixed attitude, the Earth sweeps past the boresight "
                     "every orbit: in the default orbit a +Y tracker is usable about half of "
-                    "each orbit.  The Sensors & Estimation plots show the gaps and what the "
+                    "each orbit.  The Estimation page shows the gaps and what the "
                     "estimator did during them (dead reckoning on the gyro)."
                 ),
                 "key_points": [
@@ -320,7 +320,7 @@ SENSOR_TOPICS = {
                 "key_points": [
                     "Pointing error = control error + knowledge error.",
                     "Compare a run with perfect knowledge against one with sensors.",
-                    "Check which source fed attitude, and when, on the Sensors & Estimation plots.",
+                    "Check which source fed attitude, and when, on the Estimation page.",
                 ],
             },
             {
@@ -331,7 +331,7 @@ SENSOR_TOPICS = {
                     "eclipse.  TRIAD/QUEST need two directions (Sun + field), so in eclipse "
                     "they have nothing to work with.\n\n"
                     "Rate-from-gyro uses the raw gyro: it never learns the bias.  The MEKF "
-                    "estimator (Control tab) estimates attitude AND gyro bias together, "
+                    "estimator (Control panel) estimates attitude AND gyro bias together, "
                     "weighting each sensor by its noise.  Run 'Star tracker outages (dead "
                     "reckoning)' and then 'Star tracker outages with an MEKF': same sensors, "
                     "3σ knowledge error 77° against 3.6°.  See the topic 'Kalman Filtering on "
@@ -368,7 +368,7 @@ SENSOR_TOPICS = {
                     "term only.  For ConOps questions like 'roughly how long does detumbling take?'.\n"
                     "  • Standard: 1 Hz flight software, full sensor error models, drag, full IGRF.  "
                     "The realistic default.\n"
-                    "  Disturbance torques are chosen separately (Orbit tab) at every fidelity.\n"
+                    "  Disturbance torques are chosen separately (Bus panel) at every fidelity.\n"
                     "  • High: 10 Hz flight software, tight integrator.  For the operational "
                     "picture; several times slower.\n\n"
                     "The control step matters most.  The controller acts once per step and "

@@ -26,8 +26,8 @@ CAMPAIGN_TOPICS = {
                     "  default_rng([hardware_seed, crc32(sensor name)])\n\n"
                     "So 'unit 7' has the same misalignments, hard iron and scale factors in every "
                     "run, whatever the noise and whichever other sensors are fitted.  Leave the "
-                    "seed empty and each run draws a new unit, as before (Sim Config → Sensors → "
-                    "Hardware unit)."
+                    "seed empty and each run draws a new unit, as before (Sensors panel → "
+                    "Flight unit)."
                 ),
                 "key_points": [
                     "Fixed errors belong to a unit; noise and turn-on bias belong to a run.",
@@ -86,11 +86,11 @@ CAMPAIGN_TOPICS = {
             "Upload a calibration in the GUI.\n\n"
             "1. Scenarios → 'Calibration pass: maneuver for ground calibration' (unit 7, 10 Hz).\n"
             "   Run it, then open the Calibration page: the fits and their residuals.\n"
-            "2. Press '⇧ Upload calibration to flight software'.  The Sensors tab shows the table\n"
+            "2. Press 'Upload to the flight software'.  The Sensors panel shows the table\n"
             "   is loaded and which pass it came from.\n"
             "3. Scenarios → 'RefSat-6: star-tracker outage on unit 7 (ADCS-016)'.  The calibration\n"
-            "   is kept.  Run it: Sensors & Estimation shows knowledge without the star tracker.\n"
-            "4. Change Hardware unit to 8 and run again: the same table, the wrong unit."
+            "   is kept.  Run it: the Estimation page shows knowledge without the star tracker.\n"
+            "4. Change the flight unit to 8 and run again: the same table, the wrong unit."
         ),
     },
 
@@ -167,7 +167,7 @@ CAMPAIGN_TOPICS = {
                     "below means pessimistic (P too large, the filter throws away information).\n\n"
                     "SIM-003 now uses 20 runs of the nadir hold: ensemble NEES 3.04 "
                     "for 3 degrees of freedom, 95% of samples inside the band.  The Monte "
-                    "Carlo analysis draws the same band on Sensors & Estimation."
+                    "Carlo analysis draws the same band on the Estimation page."
                 ),
                 "key_points": [
                     "NEES ~ χ²(3) if the filter's covariance is honest.",

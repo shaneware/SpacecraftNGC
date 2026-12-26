@@ -261,7 +261,8 @@ def grade(drill: Drill, answer: Answer, result=None) -> Grade:
 
     label = FAULTS_BY_KEY[f.key].label
     given = FAULTS_BY_KEY[answer.fault_key].label if answer.fault_key in FAULTS_BY_KEY else '—'
-    lines = [f'Drill #{drill.number}: {label.lower()} on the {drill.unit} from {_hms(drill.onset_s)} '
+    unit = drill.unit if drill.unit[-1].isdigit() else f'the {drill.unit}'      # 'wheel 2', 'the magnetometer'
+    lines = [f'Drill #{drill.number}: {label.lower()} on {unit} from {_hms(drill.onset_s)} '
              f'(t = {drill.onset_s:.0f} s).',
              f'   {_describe(f)}' if _describe(f) else '',
              '',

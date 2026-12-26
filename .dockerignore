@@ -1,0 +1,12 @@
+.venv/
+.git/
+.idea/
+.claude/
+docs/
+design/
+verify-artifacts/
+tests/
+fsw_cpp/
+**/__pycache__/
+spacecraft_ngc/web/recordings/
+SpacecraftNGC_FeaturePlanning.txt

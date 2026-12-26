@@ -1,5 +1,5 @@
 """
-The Pointing Budget page: one imaging strip from analysis/pointing_budget.py.
+The pointing-budget figure for the report: one imaging strip from analysis/pointing_budget.py.
 
     Line of sight on the focal plane     | APE along and across the track over the strip
     Geolocation budget, by contributor   | RPE against window length

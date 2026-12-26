@@ -216,7 +216,7 @@ def validate(cfg: SimConfig, rep: LinearReport, step_deg: float, duration_s: flo
     """Fly the step in the full simulation and compare it with the linear prediction: the same
     law and gains, perfect knowledge, no disturbances, step_deg off target on every axis."""
     if not cfg.wheels.wheels:
-        raise ValueError('Linear analysis validation needs reaction wheels (Spacecraft tab).')
+        raise ValueError('Linear analysis validation needs reaction wheels (Actuators panel).')
     theta0 = np.full(3, np.radians(step_deg))
     law = pointing_law(cfg)
     run = replace(cfg, control=law, estimator=PerfectKnowledge(), modes=None, ground=None, faults=(),

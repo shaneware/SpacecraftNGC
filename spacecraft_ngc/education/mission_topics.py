@@ -223,7 +223,7 @@ MISSION_TOPICS = {
             "Wheel PD with Kp = 2e-3 N·m:\n"
             "  θ ≈ 2τ/Kp = 2 × 1.6e-6 / 2e-3 = 1.6e-3 rad = 0.09°\n"
             "Halve m_res with better harness routing: the error halves too.\n"
-            "Try it: on the Spacecraft tab set Residual dipole to 0, 0, 0 and rerun the hold."
+            "Try it: in the Bus panel set Residual dipole to 0, 0, 0 and rerun the hold."
         ),
     },
 
@@ -272,7 +272,7 @@ MISSION_TOPICS = {
                 "heading": "Truth model vs onboard model",
                 "body": (
                     "The simulation's truth uses the full degree-13 model.  The flight software carries "
-                    "its own model, degree 8 by default (Control tab → Onboard field model), because "
+                    "its own model, degree 8 by default (Control panel → Onboard field model), because "
                     "flight computers trade accuracy for memory and time.  The difference, tens of nT "
                     "out of ~30,000, is a real error source.  When the sun sensor and magnetometer "
                     "compute attitude (TRIAD/QUEST), the onboard model supplies the reference "
@@ -358,7 +358,7 @@ MISSION_TOPICS = {
             {
                 "heading": "Software-, processor- and hardware-in-the-loop",
                 "body": (
-                    "The same FSW can run in several places (Control tab → Flight Software):\n\n"
+                    "The same FSW can run in several places (Control panel → Flight software):\n\n"
                     "  • Python, in process: fastest; for developing algorithms.\n"
                     "  • Python, through the wire format: every message is packed to bytes and unpacked, "
                     "exactly as it would cross a cable.  Results are bit-identical to in-process, which "

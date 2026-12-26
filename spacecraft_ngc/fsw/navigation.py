@@ -57,8 +57,9 @@ _I3 = np.eye(3)
 @dataclass(frozen=True)
 class NavConfig:
     """Navigation as the ground sets it up: the filter's tuning and the uploaded state vector."""
-    kind: str = param('gnss_ekf', 'Navigation', choices=('gnss_ekf', 'truth'),
-                      hint='  ← truth: the true orbit, as before Phase 7')
+    kind: str = param('gnss_ekf', 'Navigation',
+                      choices={'gnss_ekf': 'Orbit filter (GNSS EKF)', 'truth': 'True orbit (no navigation)'},
+                      hint='The true orbit is how the flight software flew before Phase 7')
     prior_error_m: tuple = (600.0, -300.0, 200.0)       # uploaded position minus truth at t = 0, ECI
     prior_error_mps: tuple = (0.3, 0.2, -0.4)           # uploaded velocity minus truth
     sigma_r0_m: float = param(1000.0, 'Uploaded position 1σ per axis (m)')

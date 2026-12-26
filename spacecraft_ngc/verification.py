@@ -830,6 +830,20 @@ def markdown(rows: list[Row], title: bool = True) -> str:
     return '\n'.join(out) + '\n'
 
 
+def as_json(rows: list[Row]) -> str:
+    """The matrix as JSON, dated: what was run, what it measured, and how long it took."""
+    import json
+    from datetime import datetime, timezone
+    return json.dumps({
+        'generated': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'mission': REFERENCE_MISSION.name,
+        'rows': [dict(id=r.requirement.id, text=r.requirement.text, parent=r.requirement.parent or '',
+                      method=r.requirement.method, status=r.status,
+                      measured=r.result.measured if r.result else '', detail=r.result.detail if r.result else '',
+                      seconds=round(r.seconds, 1)) for r in rows],
+    }, indent=1, ensure_ascii=False) + '\n'
+
+
 def main(argv) -> int:
     import argparse
     from pathlib import Path
@@ -837,6 +851,7 @@ def main(argv) -> int:
     parser.add_argument('ids', nargs='*', help='requirement IDs to check (default: all)')
     parser.add_argument('--fast', action='store_true', help='only the checks that take seconds')
     parser.add_argument('--markdown', metavar='PATH', help='also write the matrix as a Markdown table')
+    parser.add_argument('--json', metavar='PATH', help='also write the results as JSON (the web GUI\'s evidence page)')
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # Windows consoles default to cp1252
     unknown = set(args.ids) - set(REQUIREMENTS_BY_ID)
@@ -854,6 +869,10 @@ def main(argv) -> int:
         Path(args.markdown).parent.mkdir(parents=True, exist_ok=True)
         Path(args.markdown).write_text(markdown(rows), encoding='utf-8', newline='\n')
         print(f'\nwrote {args.markdown}')
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(as_json(rows), encoding='utf-8', newline='\n')
+        print(f'\nwrote {args.json}')
     return 1 if any(row.status == 'FAIL' for row in rows) else 0
 
 

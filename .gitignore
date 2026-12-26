@@ -6,3 +6,4 @@
 /verify-artifacts/
 __pycache__/
 SpacecraftNGC_FeaturePlanning.txt
+/spacecraft_ngc/web/recordings/

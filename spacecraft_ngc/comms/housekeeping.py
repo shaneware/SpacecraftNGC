@@ -100,6 +100,13 @@ class PacketDef:
     def struct(self) -> struct.Struct:
         return struct.Struct('>' + ''.join(f.code * f.n for f in self.fields))
 
+    def __getstate__(self):
+        # A struct.Struct cannot be pickled; drop the cached one so a result can cross to
+        # another process (the GUI's run worker).  It is rebuilt on first use.
+        state = self.__dict__.copy()
+        state.pop('struct', None)
+        return state
+
     @property
     def size(self) -> int:
         """Bytes of data (the packet adds ccsds.OVERHEAD_BYTES)."""

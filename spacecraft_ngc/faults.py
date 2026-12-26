@@ -26,7 +26,7 @@ signature a fault leaves in telemetry is what the anomaly drills test.
 
 To add a fault: subclass Fault, declare its parameters with `param`, implement
 `start` returning a FaultRun that overrides the hooks it needs, and append the class
-to FAULT_TYPES.  The GUI's Faults tab and scenarios pick it up.
+to FAULT_TYPES.  The GUI's Faults panel and scenarios pick it up.
 """
 
 from dataclasses import dataclass, replace

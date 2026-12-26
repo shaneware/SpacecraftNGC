@@ -212,7 +212,7 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         'The same outages, now with an MEKF on the same two sensors (gyro and star tracker).  '
         'While the tracker sees stars the filter learns the gyro bias, so during outages the '
         'estimate drifts by noise, not by bias.  Compare knowledge error with the dead-reckoning '
-        'scenario, then turn on the sun-sensor and magnetometer updates (Control tab).',
+        'scenario, then turn on the sun-sensor and magnetometer updates (Control panel).',
         control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
         estimator_params={'use_sun_sensor': False, 'use_magnetometer': False}, orbit={'nu_deg': 30.0}),
     Scenario(
@@ -231,7 +231,7 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         f'{_REF.name}: which disturbance dominates?',
         'Inertial hold with wheels and perfect knowledge, so every bit of motion is disturbance.  '
         'Open the Disturbances plots: the residual dipole is largest but mostly cyclic; '
-        'gravity gradient and drag store momentum steadily.  Turn torques off on the Orbit tab to compare.',
+        'gravity gradient and drag store momentum steadily.  Turn torques off in the Bus panel to compare.',
         control='pd_wheels', control_params={'k_dump': 0.0}, estimator='perfect', wheels=True,
         omega0_rad_s=[0.0, 0.0, 0.0], orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus,
         duration_s=5680.0, dt_out=5.0),
@@ -245,9 +245,9 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
     Scenario(
         f'{_REF.name}: PID pointing hold (ADCS-002)',
         'The ADCS-002 case: one orbit of inertial hold, perfect knowledge, every disturbance, on the '
-        'flight default law.  PID holds 0.03° where PD leaves its 0.1° floor (switch the law on the '
-        'Control tab to compare).  Then click Linear Analysis for the loop\'s margins, Bode, '
-        'Nichols and Nyquist plots, and change the flight-software rate (Orbit tab) to see them move.',
+        'flight default law.  PID holds 0.03° where PD leaves its 0.1° floor (switch the law in the '
+        'Control panel to compare).  Then click Linear Analysis for the loop\'s margins, Bode, '
+        'Nichols and Nyquist plots, and change the flight-software rate (Control panel) to see them move.',
         control='pid_wheels', estimator='perfect', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0],
         orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0),
     Scenario(
@@ -268,16 +268,16 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         '⊕ Pointing Budget to fly one 120 s strip 8° across the track with the MultiScape100 imager.  '
         'The Pointing Budget page shows where the line of sight fell, the geolocation budget '
         '(simulated terms in green, allocations in grey) and RPE against window length.  Try 12° '
-        '(the limit for 5 m GSD) on the Pointing Budget tab, or the LQR law, and compare the budget.',
+        '(the limit for 5 m GSD) on the Pointing Budget card (Analyses panel), or the LQR law, and compare the budget.',
         control='pid_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
         layout='RefSat-6 flight layout', orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus,
         duration_s=600.0, dt_out=1.0),
     Scenario(
         f'{_REF.name}: attitude knowledge with an MEKF (ADCS-003)',
         'The ADCS-003 case: one orbit of inertial hold with the MEKF on every sensor.  The '
-        'Sensors & Estimation page shades the error by which update the filter last used and '
+        'Estimation page shades the error by which update the filter last used and '
         'plots NEES and NIS: is the filter as accurate as it claims?  Lower the process-noise '
-        'scale to 0.1 (Control tab) to see an overconfident filter.',
+        'scale to 0.1 (Control panel) to see an overconfident filter.',
         control='pd_wheels', wheels=True, omega0_rad_s=[0.0, 0.0, 0.0], estimator='mekf',
         orbit=REF_ORBIT, epoch_jd=_REF.epoch_jd, bus=_REF.bus, duration_s=5680.0, dt_out=5.0),
     Scenario(
@@ -287,7 +287,7 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
         'about every axis, below the star tracker\'s rate limit.  Open the Calibration '
         'page: the ground tools fit the magnetometer and gyro from the logged telemetry alone, '
         'and the plots grade the fit against truth (ADCS-011, ADCS-012).  The sensors are flight '
-        'unit 7 (Sensors tab), so their fixed errors repeat in every run: press Upload on the '
+        'unit 7 (Sensors panel), so their fixed errors repeat in every run: press Upload on the '
         'Calibration page, then fly the star-tracker outage scenario on the same unit.  The flight '
         'software runs at 10 Hz so the gyro telemetry averages 20 samples per frame: at 1 Hz the gyro '
         'fit is noise-limited at 0.1–0.3% (about 3 minutes to run).',

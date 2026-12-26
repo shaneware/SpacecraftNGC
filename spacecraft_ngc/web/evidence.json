@@ -1,0 +1,336 @@
+{
+ "generated": "2026-12-25T23:21:29+00:00",
+ "mission": "RefSat-6",
+ "rows": [
+  {
+   "id": "MIS-001",
+   "text": "RefSat-6 shall image ground targets between 60°S and 60°N at 5 m ground sample distance or finer.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "4.95 m at 12.0° off nadir",
+   "detail": "Simera Sense MultiScape100: 9.48 µrad pixels give 4.74 m at nadir; the GSD reaches 5 m at 12.4°, so the flight software refuses targets beyond 12° (max_off_nadir_deg).",
+   "seconds": 2.5
+  },
+  {
+   "id": "MIS-002",
+   "text": "Images shall be geolocated to 150 m (3σ) without ground control points.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "86 m (3σ)",
+   "detail": "Root sum of squares of 6 terms at 12° off nadir; the largest is attitude knowledge × slant range (67 m, simulated).  Only the knowledge term is simulated (analysis/pointing_budget.py).",
+   "seconds": 0.0
+  },
+  {
+   "id": "MIS-003",
+   "text": "Each commanded target shall pass within 2 km of the centre line of the imaged strip (3σ).",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "390 m budget (3σ); 331 m flown",
+   "detail": "Line-of-sight error 0.044° (3σ, with allocations) × 508 km slant range, with the GNSS error.  The flown strip passed the site at the measured distance.",
+   "seconds": 0.0
+  },
+  {
+   "id": "MIS-004",
+   "text": "RefSat-6 shall recover from deployer separation without ground contact.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "sun-safe at 1.04 orbits; last orbit 10.2°, +15.7 Wh",
+   "detail": "tip-off 5 °/s per axis, no ground contact, 0 commands; detumble then sun-safe are autonomous.  Last orbit: largest array–Sun angle in sunlight, and net energy; lowest charge 37%.",
+   "seconds": 152.2
+  },
+  {
+   "id": "MIS-005",
+   "text": "RefSat-6 shall operate for 3 years in its 500 km sun-synchronous orbit.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "383 km after 3 y; battery 22% of cycle life",
+   "detail": "battery cycle life ✓ 22% used (worst DoD 8%); battery at end of life ✓ lowest charge 59% at 96% capacity; floor 40%; wheel bearings ✓ 1.5e+08 of 5e+09 rated revolutions; altitude above the control floor ✓ 383 km after 3 y; floor 235 km.  Orbit decay through the solar cycle from 2027.0: re-entry after 3.8 y.  The margin is the launch date: starting at solar maximum it would re-enter after 0.8 y.  Nadir pointing leads with the largest face (0.082 m²); the smallest face forward (0.024 m²) gives 8.2 y.",
+   "seconds": 38.7
+  },
+  {
+   "id": "MIS-006",
+   "text": "Operators shall have RefSat-6's recorded housekeeping for at least 99% of the mission, each sample on the ground within 24 hours of being recorded.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "99.72% delivered; worst wait 6.1 h",
+   "detail": "Data budget over 2 days of contacts at nadir: largest backlog 769 KiB (recorder 2.7×), longest gap 3.0 h; daily 2.9 MiB recorded, 4.0 MiB playback; worst wait 6.1 h; lowest margin 5.9 dB.  Flown phases 2–5 (4.0 h): 10,400 of 10,429 recorded packets played back intact, 1113 still on board at the end, none overwritten.",
+   "seconds": 91.2
+  },
+  {
+   "id": "ADCS-001",
+   "text": "The ADCS shall reduce body rate from up to 5 °/s per axis to below 0.5 °/s within 3 orbits, using only the magnetometer and magnetorquers.",
+   "parent": "MIS-004",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "1.03 orbits (97 min)",
+   "detail": "nominal tip-off 8.7 °/s; final rate 0.197 °/s",
+   "seconds": 65.1
+  },
+  {
+   "id": "ADCS-002",
+   "text": "The ADCS shall hold the commanded attitude to 0.1° absolute pointing error (3σ) while imaging.",
+   "parent": "MIS-003",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.025° (3σ control error, PID Pointing (reaction wheels))",
+   "detail": "PD on the same run: 0.118°, the steady error ≈ 2τ/Kp = 0.10° that a spring leaves against the disturbance torque (RMS 1.7e-06 N·m, mostly residual dipole).  The integral supplies that torque itself; knowledge error adds to what remains.",
+   "seconds": 44.0
+  },
+  {
+   "id": "ADCS-003",
+   "text": "The ADCS shall know the attitude to 0.015° (3σ) while imaging.",
+   "parent": "MIS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.013° (3σ knowledge error)",
+   "detail": "RefSat-6 flight layout in nadir pointing (star tracker toward zenith).  MEKF, last update from MEKF: star tracker update 100% (3σ 0.013°).  Unavailable: Sun sensor: eclipse, Sun outside field of view, Coarse sun sensors: eclipse.",
+   "seconds": 30.7
+  },
+  {
+   "id": "ADCS-004",
+   "text": "Relative pointing error shall be below 0.01° (3σ) over any 10 s while imaging.",
+   "parent": "MIS-001",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.0071° (3σ over 8 strips)",
+   "detail": "APE minus its 10 s running mean, on the line of sight, pooled over 960 samples; one strip alone gives 0.0050 to 0.0081°.  The APE itself is 0.057°.  The slow part of the error moves the strip; only the fast part distorts it.",
+   "seconds": 21.0
+  },
+  {
+   "id": "ADCS-005",
+   "text": "The ADCS shall slew 30° and settle within 0.1° in 120 s.",
+   "parent": "MIS-001",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "within 0.1° at 68 s; holds 0.075° (3σ)",
+   "detail": "30° roll from nadir pointing, wheels and MEKF.  Rest to rest at 0.5 °/s and 0.05 °/s² takes 70 s.  Knowledge error after it 0.012° (3σ); the rest of the hold error is control.",
+   "seconds": 3.7
+  },
+  {
+   "id": "ADCS-006",
+   "text": "The wheels shall store one orbit of disturbance momentum, with no dumping, using at most 50% of their capacity.",
+   "parent": "MIS-005",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "6.6% of capacity (wheel 2)",
+   "detail": "end of orbit [3.6 6.  0.4]%: the secular part a whole day would add up",
+   "seconds": 22.9
+  },
+  {
+   "id": "ADCS-007",
+   "text": "With magnetic momentum dumping, every wheel shall stay below 80% of its capacity (verified over 6 orbits).",
+   "parent": "MIS-005",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "5.1% of capacity (wheel 2)",
+   "detail": "Quick fidelity (2 s steps) with the full IGRF field and every disturbance",
+   "seconds": 52.1
+  },
+  {
+   "id": "ADCS-008",
+   "text": "In sun-safe mode the solar panel shall point within 30° of the Sun using only sun sensors, magnetometer and magnetorquers.",
+   "parent": "MIS-004",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "9.5° (largest in sunlight, 3rd orbit)",
+   "detail": "starts 150° from the Sun with the gyro, star tracker and a wheel failed; net energy over the last orbit +15.8 Wh.",
+   "seconds": 91.7
+  },
+  {
+   "id": "ADCS-009",
+   "text": "All data between the ADCS flight software and the spacecraft shall pass through the messages defined in the ICD (spacecraft_ngc/fsw/ICD.md).",
+   "parent": "",
+   "method": "Test",
+   "status": "PASS",
+   "measured": "bit-identical",
+   "detail": "in-process and byte-loopback runs agree to the last bit; tests/test_fsw_interface.py also checks C++ reads the same bytes",
+   "seconds": 1.1
+  },
+  {
+   "id": "ADCS-010",
+   "text": "The ADCS flight software shall run in C++ on the flight processor, completing each 10 Hz step in under 10 ms.",
+   "parent": "",
+   "method": "Test",
+   "status": "Phase 8",
+   "measured": "",
+   "detail": "",
+   "seconds": 0.0
+  },
+  {
+   "id": "ADCS-011",
+   "text": "After on-orbit calibration the magnetometer residual error shall be below 300 nT (3σ).",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "61 nT (3σ, worst of 8), from 3380 nT uncalibrated",
+   "detail": "ellipsoid fit to |B| from IGRF, then alignment to the star tracker; unit 7, 8 noise draws, each fitted on the first 60% of the pass and graded on the rest; median 57 nT",
+   "seconds": 582.0
+  },
+  {
+   "id": "ADCS-012",
+   "text": "After ground calibration, every element of the gyro scale-factor and alignment matrix shall be known to 0.1% (1e-3).",
+   "parent": "MIS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.044% worst element (worst of 8), from 1.49% uncalibrated",
+   "detail": "1085 star-tracker rate pairs at 0.36 °/s RMS; median 0.034%.  Telemetry carries the gyro averaged over each 2 s frame (20 samples at 10 Hz): the mean of the two end samples reads a 120 s sinusoid (ωΔt)²/12 = 0.09% low, which the fit took for scale factor.  The maneuver tracks an attitude profile, so the star tracker sees the same sky on every pass.",
+   "seconds": 0.0
+  },
+  {
+   "id": "ADCS-013",
+   "text": "The ADCS shall detect a failed gyro, a frozen magnetometer, a failed star tracker or a failed reaction wheel within 3 minutes, isolate it, and continue without ground contact in the most capable mode the remaining hardware supports.",
+   "parent": "MIS-005",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "slowest detection 119 s",
+   "detail": "gyro_failure: IMU_NO_DATA +4 s → SUN_SAFE; mag_stuck: MAG_FROZEN +10 s → NADIR; star_tracker_loss: STAR_NO_SOLUTION +119 s → NADIR; wheel_failure: WHEEL_MISMATCH +38 s → SUN_SAFE",
+   "seconds": 20.7
+  },
+  {
+   "id": "ADCS-014",
+   "text": "Every axis of the attitude pointing loop shall have at least 6 dB of gain margin and 30° of phase margin, analyzed in discrete time at the flight-software rate.",
+   "parent": "ADCS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "PID Pointing (reaction wheels) at 0.5 Hz: PM 44° (x), GM +17.2 / -14.8 dB (x)",
+   "detail": "Rates 0.5, 1, 2, 5, 10 Hz.  At 0.5 Hz the smallest gain margin is 14.8 dB: the zero-order hold delays each correction by half a step, so the slower the flight software, the less margin.  Model: one axis, rigid body, exact knowledge (analysis/linear.py).",
+   "seconds": 0.4
+  },
+  {
+   "id": "ADCS-015",
+   "text": "While imaging, the line-of-sight rate error shall be below 0.008 °/s (3σ).",
+   "parent": "MIS-001",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.0073 °/s (3σ over 8 strips): 0.30 px smear",
+   "detail": "Pooled over 960 samples; one strip alone gives 0.0044 to 0.0087 °/s, because one strip's 3σ is nearly its largest sample.  32 TDI stages integrate for 21.8 ms.  The rate is the difference of the 1 s APE samples: it sees wander at the control bandwidth, not jitter faster than the samples.",
+   "seconds": 0.0
+  },
+  {
+   "id": "ADCS-016",
+   "text": "With the star tracker lost, the ADCS shall know the attitude to 2° (3σ) from the sun sensor, magnetometer and gyro, using the calibration uploaded after commissioning.",
+   "parent": "ADCS-013",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "0.83° (3σ) calibrated; 12.6° uncalibrated",
+   "detail": "Sun sensor, magnetometer and gyro on unit 7, after the filter converges.  The same calibration on unit 8: 22.1°, worse than none, because a calibration is a property of one unit.",
+   "seconds": 79.0
+  },
+  {
+   "id": "ADCS-017",
+   "text": "From any tip-off within ADCS-001 (up to 5 °/s per axis), at any attitude and any point in the orbit, autonomous separation recovery shall keep the battery above the safe-mode trip (25%).",
+   "parent": "MIS-004",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "lowest charge 0.323 of 27 separations; 0 tripped",
+   "detail": "19 random tip-offs (±5 °/s per axis, any attitude, any orbit position, a new unit each) and the 8 corners of the rate box, 3 orbits each from 60% charge.  Random: lowest 0.350, median 0.458.  Corners: lowest 0.323.  27/27 reached sun-safe, 95th percentile 137 min.",
+   "seconds": 272.2
+  },
+  {
+   "id": "NAV-001",
+   "text": "With GNSS fixes, the onboard position shall be known to 10 m (3σ).",
+   "parent": "MIS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "4.1 m (3σ)",
+   "detail": "420 samples on GNSS over 2.8 h of routine nadir operations; the filter reports 5.0 m (3σ, median).  Its NEES is 4.56 against 3 for an honest covariance: the error runs 1.23× the reported σ.  The uploaded prior was 700 m off.",
+   "seconds": 57.8
+  },
+  {
+   "id": "NAV-002",
+   "text": "Through a GNSS outage of one orbit, the onboard position shall stay within 100 m (3σ), and the navigation's own 3σ shall bound the error.",
+   "parent": "MIS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "36 m worst; 0.50 of the reported 3σ",
+   "detail": "Propagated with gravity and J2 for 95 min; the reported 3σ grew to 91 m.  Fixes taken again 3 s after the outage ended.",
+   "seconds": 0.0
+  },
+  {
+   "id": "CDH-001",
+   "text": "The recorder shall hold twice the largest backlog of housekeeping predicted over two days of contacts.",
+   "parent": "MIS-006",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "2.7× the largest backlog",
+   "detail": "2048 KiB recorder; largest backlog 769 KiB.  Sizing from the longest gap (3.0 h, 374 KiB) would give half that: low passes add to the backlog without playing it back.",
+   "seconds": 0.0
+  },
+  {
+   "id": "CDH-002",
+   "text": "Pointing at nadir, the downlink shall have at least 3 dB of margin above 10° elevation.",
+   "parent": "MIS-006",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "5.9 dB lowest",
+   "detail": "34 of 44 contacts in 2 days rise above 10°; the margin is lowest near 10° (range 1,700 km), and is set mainly by range, then by the antenna gain toward the station.",
+   "seconds": 0.0
+  },
+  {
+   "id": "CDH-003",
+   "text": "After time correlation, housekeeping time tags shall be within 50 ms of UTC (3σ).",
+   "parent": "MIS-006",
+   "method": "Test",
+   "status": "PASS",
+   "measured": "0.28 ms (3σ)",
+   "detail": "23,168 packets; drift fitted 19.97 ppm (true 20) from 12,768 real-time packets over 3 passes.  Each pair is off by 11.5 ms (1σ, the time-stamp-to-transmit delay), but the fitted line averages them all.",
+   "seconds": 0.0
+  },
+  {
+   "id": "CDH-004",
+   "text": "Locked to GNSS, on-board time shall be within 1 µs of GPS time (3σ); through a one-orbit GNSS outage, within 1 ms.",
+   "parent": "MIS-002",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "29 ns locked (3σ); 71 µs worst holdover",
+   "detail": "A 20 ppm crystal, swinging 0.05 ppm with temperature each orbit, steered by a 20 s loop on the receiver's pulse per second; holdover lasted 95 min.  Ground correlation alone gives CDH-003's figure.",
+   "seconds": 0.0
+  },
+  {
+   "id": "SIM-001",
+   "text": "The truth geomagnetic field shall match an independent IGRF implementation within 1 nT.",
+   "parent": "",
+   "method": "Test",
+   "status": "PASS",
+   "measured": "3.8e-07 nT worst component",
+   "detail": "against ppigrf at three LEO points (physics/geomagnetic.py PPIGRF_REFERENCE)",
+   "seconds": 0.0
+  },
+  {
+   "id": "SIM-002",
+   "text": "Disturbance torques shall change the angular momentum by their integrated impulse, within 0.5%.",
+   "parent": "",
+   "method": "Test",
+   "status": "PASS",
+   "measured": "0.001% mismatch",
+   "detail": "|impulse| 2.94e-04 N·m·s over 600 s at 300 km",
+   "seconds": 2.4
+  },
+  {
+   "id": "SIM-003",
+   "text": "The flight attitude estimator shall be statistically consistent: over 20 Monte Carlo runs of the reference hold, its ensemble-average attitude NEES shall lie between 0.5 and 2 times its 3 degrees of freedom.",
+   "parent": "",
+   "method": "Analysis",
+   "status": "PASS",
+   "measured": "ensemble NEES 3.04 for 3 dof (1.01×), 95% in band",
+   "detail": "20 runs; at each sample the mean NEES of the runs is tested against χ²(3N)/N, 95% band 2.02 to 4.16.  A consistent filter stays inside about 95% of the time.  One run alone: mean 3.02, NIS 0.72 per dof.",
+   "seconds": 119.4
+  },
+  {
+   "id": "SIM-004",
+   "text": "The C++ flight software shall reproduce the Python reference flight software: on the same inputs every real-valued output shall agree within 1e-9 (relative), and every knowledge source shall match.",
+   "parent": "",
+   "method": "Test",
+   "status": "PASS",
+   "measured": "4.5e-10 worst relative difference",
+   "detail": "24 estimator/law pairings, 33100 steps; tolerance 1e-09; sources and counts identical",
+   "seconds": 191.7
+  }
+ ]
+}

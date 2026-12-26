@@ -136,7 +136,7 @@ NAVIGATION_TOPICS = {
                     "But the gate cannot tell a bad fix from a filter that has gone wrong.  If "
                     "every fix for a minute (nav_reset_fixes, 60) disagrees with the filter but "
                     "agrees with the others, the filter restarts on the fixes (NAV_RESET).\n\n"
-                    "Faults tab → GNSS bad solution offsets every fix by 500 m.  For 30 s the "
+                    "Faults panel → GNSS bad solution offsets every fix by 500 m.  For 30 s the "
                     "gate rides it out.  For 90 s the filter resets onto the bad fixes, then "
                     "rejects the good ones when they return, and resets again a minute later.  "
                     "No onboard logic can always be right here; the ground, comparing with "

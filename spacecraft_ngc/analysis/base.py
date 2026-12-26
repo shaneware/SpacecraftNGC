@@ -2,7 +2,7 @@
 What every analysis (single run, Monte Carlo, future sweeps…) hands the GUI.
 
 An analysis is a frozen dataclass whose fields are its tunable parameters
-(declared with `params.param`, rendered on its own Sim Config tab).  It turns
+(declared with `params.param`, rendered on its own card in the Analyses panel).  It turns
 the nominal SimConfig into an AnalysisResult: one nominal trace to animate,
 optional per-step bands to shade behind it, and a status-bar summary.
 """
@@ -34,7 +34,7 @@ class AnalysisResult:
     summary: str = ''        # appended to the status-bar info line
     linear:  object = None   # analysis/linear.LinearReport, for the Frequency Response page
     budget:  object = None   # analysis/pointing_budget.Budget, for the Pointing Budget page
-    nees:    object = None   # analysis/monte_carlo.EnsembleNees, drawn on Sensors & Estimation
+    nees:    object = None   # analysis/monte_carlo.EnsembleNees, drawn on the Estimation page
     sizing:  object = None   # analysis/sizing.Sizing, for the Design page
     gains:   object = None   # analysis/gain_design.GainTrade, for the Design page
     data_budget: object = None   # analysis/data_budget.DataBudget, for the Telemetry page
@@ -42,14 +42,14 @@ class AnalysisResult:
     lifetime: object = None  # analysis/lifetime.Wear, for the Lifetime page
 
 
-# Sim Config groups for analysis parameter tabs, in tab order
+# Groups for the analyses, in display order
 ANALYSIS_GROUPS = ('Ensembles', 'Design', 'Operations')
 
 
 @dataclass(frozen=True)
 class Analysis:
     name: ClassVar[str]          # button / tab text
-    group: ClassVar[str]         # Sim Config group its parameter tab sits in: ANALYSIS_GROUPS
+    group: ClassVar[str]         # its group: one of ANALYSIS_GROUPS
     icon: ClassVar[str]
     done_status: ClassVar[str]
 

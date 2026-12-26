@@ -1,5 +1,5 @@
 """
-The Frequency Response page: the wheel pointing loop from analysis/linear.py drawn
+The frequency-response figure for the report: the wheel pointing loop from analysis/linear.py drawn
 six ways, each with the ADCS-014 limits (6 dB, 30°) where they apply.
 
     Bode magnitude | Bode phase

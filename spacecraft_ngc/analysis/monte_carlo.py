@@ -64,7 +64,7 @@ class MonteCarlo(Analysis):
     # 3. Unit-to-unit variation of every sensor's noise terms (fraction, 1-sigma)
     sigma_sensor_noise_frac: float = param(0.2, 'Sensor noise variation (frac)')
     disperse_hardware: bool = param(True, 'A new flight unit each run',
-                                    hint='  ← off: every run flies the Sensors tab unit')
+                                    hint='Off: every run flies the flight unit set in the Sensors panel')
     # 4. Orbit insertion errors
     sigma_sma_km: float = param(5.0, 'SMA error σ (km)')
     sigma_inc_deg: float = param(0.1, 'Inclination error σ (°)')
@@ -85,8 +85,10 @@ class MonteCarlo(Analysis):
         nominal = run_simulation(cfg, rng=np.random.default_rng(self.seed))
         s = mc.summary()
         bands = {key: mc.percentile_band(key) for key in ('angle_error', 'omega', 'power', 'soc')}
+        p95 = s['settling_time_95pct_s']
+        settle = f"95th%: {p95:.0f}s" if np.isfinite(p95) else "95th%: not all settled"
         text = (f"  |  MC: {s['convergence_rate_pct']:.0f}% converged, "
-                f"95th%: {s['settling_time_95pct_s']:.0f}s, lowest charge {s['soc_min_pct']:.0f}%")
+                f"{settle}, lowest charge {s['soc_min_pct']:.0f}%")
         nees = mc.ensemble_nees()
         if nees is not None:
             text += f", ensemble NEES {nees.mean:.2f} ({nees.in_band * 100:.0f}% in band)"

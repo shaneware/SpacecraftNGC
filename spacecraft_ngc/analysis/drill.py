@@ -25,7 +25,7 @@ class AnomalyDrillAnalysis(Analysis):
     name = 'Anomaly Drill'
     group = 'Operations'
     icon = '⚠'
-    done_status = 'Drill ready: diagnose it from the Telemetry and Trends pages, then submit on the Anomaly Drill tab.'
+    done_status = 'Drill ready: diagnose it from the Telemetry and Trends pages, then submit on the Drill page.'
 
     difficulty: str = param('Any fault', 'Faults drawn from', choices=tuple(drills.DIFFICULTIES))
     orbits: float = param(3.0, 'Length (orbits)')

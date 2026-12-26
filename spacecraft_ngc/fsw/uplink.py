@@ -174,7 +174,7 @@ def _layout(p: FswParams, cfg):
     if len(cfg.solar_panel_normals):
         p.array_axis = _unit(cfg.solar_panel_normals[0])
     elif cfg.modes is not None or isinstance(cfg.control, SunSafeSpin):
-        raise ValueError('sun-safe and sun-point need a solar array to turn to the Sun (Spacecraft tab)')
+        raise ValueError('sun-safe and sun-point need a solar array to turn to the Sun (Bus panel → Solar arrays)')
     else:
         p.array_axis = np.array([0.0, 0.0, 1.0])     # unused: only the modes and sun-safe point the array
     payload = cfg.payload if cfg.payload is not None else Payload()     # no payload: −Z is the Earth-facing axis

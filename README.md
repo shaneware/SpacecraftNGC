@@ -1,8 +1,8 @@
 # SpacecraftNGC
 
-SpacecraftNGC is a desktop simulator for small-satellite attitude control. It is built to teach guidance, navigation and control (GNC).
+SpacecraftNGC is a simulator for small-satellite attitude control that runs in your web browser. It is built to teach guidance, navigation and control (GNC).
 
-You configure a CubeSat, fly it through a realistic space environment, and watch its sensors, flight software and actuators work. A built-in Learn tab explains the theory behind each feature, and a Quiz tab tests it.
+You configure a CubeSat, fly it through a realistic space environment, and watch its sensors, flight software and actuators work. Rest the pointer on any control or chart and it explains itself; one click opens the full lesson, with a worked example and a quiz. Three guided tours walk through real operational scenarios on the live app.
 
 The reference vehicle is a 6U CubeSat. Presets cover 3U, 12U and a 150 kg ESPA-class microsat.
 
@@ -103,7 +103,7 @@ Feedforward cancels the predictable gravity-gradient and residual-dipole torques
 
 ## Install and launch
 
-You need Python 3.11 or newer. It is tested on 3.14 with numpy 2.4, scipy 1.17 and matplotlib 3.10.
+You need Python 3.11 or newer. It is tested on 3.14 with numpy 2.4, scipy 1.17, NiceGUI 4.2 and Plotly 7.3.
 
 ```bash
 python -m venv .venv
@@ -112,74 +112,27 @@ pip install -r requirements.txt
 python main.py
 ```
 
-The window opens with a working default: a 6U CubeSat tumbling at about 3.5 °/s. It has three magnetorquers, four sensors and B-dot control.
+Your browser opens at http://127.0.0.1:8080 on the home page. `python main.py --port 9000 --no-browser` picks another port and leaves the browser to you.
+
+The guided tours replay recorded runs so every step answers at once. Record them once (about 6 minutes) with `python -m spacecraft_ngc.web record`; without the recordings the tours fly each run live, which is slower but just as correct.
 
 ## A first run (five minutes)
 
-1. Click **▶ Run Simulation** at the bottom of the left panel. The default 1.5-hour run takes about 30 seconds. The status bar shows progress.
-2. When it reads *Simulation complete*, look at the **Attitude & Power** plots in the center. The body rate |ω| falls as B-dot removes the tumble.
-3. Press **▶ Play** under the 3D view to replay the run, or drag the slider to scrub through it. Switch the frame between **ECI**, **LVLH**, **Body** and **Heliocentric** to see the same motion from different viewpoints.
-4. Open **📖 Learn** on the right and read *B-dot Detumbling Algorithm*. Then try its questions in **Quiz**.
+1. On the home page, choose **Tour 1: B-dot detumble**. The tour highlights one real control at a time; press **Next**, or let the card do the step for you.
+2. Or go straight to the workspace: press **Run** in the header (or Ctrl+Enter). The default scenario is a 6U CubeSat tumbling off the deployer at about 8 °/s, with three magnetorquers and B-dot control.
+3. When the run finishes, the **Attitude & Power** charts show the body rate falling as B-dot removes the tumble. Press Space to play the run, or click any chart to jump to that moment: the 3D view, every chart's cursor and the status card follow.
+4. Rest the pointer on the **Body rates** chart for a moment. A bubble explains it; **Learn more** opens the B-dot lesson beside the work, with its quiz at the end.
 
 ## Finding your way around
 
-The window has three columns.
+[USER_GUIDE.md](USER_GUIDE.md) is the full guide: every panel, page, shortcut and tour. In short:
 
-### Left: build the spacecraft and set up the run
-
-**🛸 Spacecraft**
-- **Bus and Mass Properties**: pick a **Bus preset**, or edit the mass, dimensions, center-of-mass offset and residual magnetic dipole. The latter two are entered as `x, y, z`.
-- **Torque Rods**: add rods with **+ Add**, or by clicking a face of the bus drawing.
-- **Solar Panels**: choose which faces carry cells.
-- **Reaction Wheels**: add a wheel on any axis.
-- **Sensors**: add sensors, move them, or remove them. Each row shows the product and where it is mounted.
-
-**⚙ Sim Config**
-- **Scenario** (top): pick a named scenario and click **Apply Scenario** to set up the whole run in one click. This is the fastest way to explore. See the list below.
-- **Orbit**: altitude, inclination and orientation, the epoch, the duration, and the **Fidelity** preset:
-  - Quick: about 7 s per orbit.
-  - Standard: about 20 s per orbit.
-  - High: about 2.5 min per orbit.
-
-  It also has the **Disturbance Torques** checkboxes and the **Onboard Navigation** form: the orbit filter or the truth, the uploaded prior's uncertainty, the fix weighting, the process noise, the innovation gate and the restart rule.
-- **Control**: the control law and its gains, the **State Estimation** choice with a feedback checkbox per sensor, the **Flight-software rate**, and **Flight Software → Runs**, which sets where the flight software executes: Python in process, Python through the byte format, or the C++ process. The first C++ run in a session checks the build; if the C++ cannot be built or started, a dialog says why.
-- **Sensors**: each sensor's error model. **Datasheet…** shows every value and its source, and **Enable** turns the sensor on or off. The calibration box names the **Hardware unit** (blank: a new unit each run), shows the uploaded calibration, and has **Clear calibration**.
-- **Mission**: **Fly mission phases with the mode manager** switches from one control law to the mode manager and a ground team. Choose the phases (**From phase**, **Through phase**), a **Hardware Layout** (**Apply Layout** installs the RefSat-6 flight layout on the Spacecraft tab), the ground stations and imaging targets, and the operations, mode manager and battery parameters. A mission run sets its own initial state and duration.
-- **Faults**: one box per fault type. **Inject this fault** turns it on for the next run; each has a start time and its own parameters.
-- **Init State**: initial attitude, body rates and wheel momentum.
-
-These six tabs are under **Setup**. Each analysis's parameters are on its own tab in one of three groups: **Ensembles tools** (Monte Carlo, Tip-off MC), **Design tools** (Linear Analysis, Pointing Budget, Gain Design, Sizing) and **Operations tools** (Data Budget, Anomaly Drill, Lifetime).
-
-At the bottom are **▶ Run Simulation**, **■ Stop** and one button per analysis.
-
-### Center: see what happened
-
-A 3D view of the spacecraft and Earth, with playback controls, sits beside the plot pages. They are in three groups: **Flight** (the first six below), **Operations** (Modes & Operations, Telemetry, Trends, Drill) and **Analysis** (Frequency Response, Pointing Budget, Design, Lifetime).
-
-- **Attitude & Power**: attitude error, body rates, magnetic field and power.
-- **Sensors & Estimation**: what the flight software believed against the truth, shaded by which sensor it was relying on, plus each sensor's availability. With the MEKF it adds the estimated gyro bias and a NEES panel that says whether the filter is consistent, overconfident or underconfident.
-- **Actuators**: commanded against delivered dipole and torque, and wheel momentum.
-- **Navigation**: the onboard orbit against the truth in radial, along-track and cross-track, inside the filter's ±3σ; the velocity error; the GNSS satellites in each fix and whether the filter used fixes or propagated; and the GNSS-disciplined clock's error, with holdover shaded.
-- **Disturbances**: the size of each disturbance torque, and the momentum each one would store.
-- **Calibration**: the ground calibration fitted to this run's telemetry, graded against the truth. Best after the *Calibration pass* scenario. After a pass on a named unit, **⇧ Upload calibration to flight software** loads the fit for later runs.
-- **Modes & Operations** (mission runs): the system and ADCS mode timeline with the mission phases, pointing error in each mode, the battery with ground contacts shaded, and the units FDIR isolated. Below it, the flight-software events and the ground's actions in one time-ordered log.
-
-- **Frequency Response** (Linear Analysis): Bode, Nichols, Nyquist and sensitivity, with margins, and the linear model against the simulation.
-- **Telemetry**: what reached the ground. Any housekeeping field from the archive (real time and playback marked apart), the link margin in each contact against 3 dB, and the recorder. After Data Budget: the two-day recorder, wait, margin and contact plots.
-- **Pointing Budget**: the focal plane with the strip, APE along and across the track, the geolocation budget bars, and RPE against window length.
-- **Design** (Sizing, Gain Design): margin bars against the Phase A/B/C lines, or APE against bandwidth for each damping ratio, with the current and best designs marked.
-- **Trends**: the operations console. A limit table for every trended parameter, the selected trend with its limits and a fit, its per-orbit minimum, mean and maximum, and the events received on the ground.
-- **Drill** (Anomaly Drill): the on-call brief, the diagnosis form and, once submitted, the graded debrief. While a drill is open, only Telemetry, Trends and Drill are shown.
-- **Lifetime** (Lifetime): the share of each wear allowance used by the end of the mission, and the orbit decay curves with the control floor.
-
-The status bar summarizes the run: settling time, residual rate, knowledge error and average power. Each analysis adds its own summary.
-
-### Right: learn
-
-- **📖 Learn**: 58 topics, from reference frames and orbital mechanics through sensors, estimation, Kalman filtering, calibration, disturbances, requirements, the flight-software interface, C++ for flight software, Phase 4's sun-safe, guidance, modes, FDIR and operations, and Phase 5's control design, loop analysis, imaging, pointing budgets, flight units, campaigns, sizing and gain design, and Phase 6's telemetry packets and resolution, data and link budgets, time correlation, reading telemetry, fault signatures, trending, anomaly resolution and lifetime, and Phase 7's onboard navigation, GNSS errors, orbit propagation and GNSS time. Each analysis opens its topic.
-- **Quiz**: questions for the topic you're reading.
-
-**File → Reset to Defaults** restores the starting configuration at any time.
+- **Header**: the scenario, undo and redo (every change is undoable, including loading a scenario), **Run** with a menu of the ten analyses, Stop, the progress bar, **Tour**, **Learn**, the command palette (Ctrl+K) and the theme.
+- **Left rail**: one settings panel at a time: **Bus**, **Actuators**, **Sensors**, **Control**, **Orbit**, **Mission**, **Faults**, **Analyses**. Rods, arrays and sensors can also be placed by clicking a face of the bus in the 3D view.
+- **Centre**: the 3D view (the bus in its orbit frame with the Sun, nadir, field and velocity, or the orbit picture), the status card with the run's key numbers, and the event log.
+- **Charts**: three groups of pages. **Flight**: Attitude & Power, Estimation, Navigation, Actuators, Disturbances, Calibration. **Operations**: Modes & Operations, Telemetry, Trends, Drill. **Analysis**: Frequency Response, Pointing Budget, Design, Lifetime.
+- **Timeline** (bottom): play, scrub, speed, with eclipses, ground contacts and events marked.
+- **Learn drawer**: 58 lessons, opened from any bubble's **Learn more**, the header's **Learn**, or the L key.
 
 ## Scenarios
 
@@ -208,13 +161,13 @@ The status bar summarizes the run: settling time, residual rate, knowledge error
 | RefSat-6 mission: a GNSS outage in nadir pointing | 40 minutes without fixes: the orbit filter propagates, its 3σ grows to cover the error, and the clock holds over, then re-locks |
 | ConOps quick look (perfect knowledge) | A fast first answer before adding sensor realism |
 
-Each scenario's description, shown under the selector, says what to look for.
+Each scenario's description, shown on the status card before a run, says what to look for.
 
 ## Tips
 
 - **Start fast, then add realism.** Use Quick fidelity and perfect knowledge to get a first answer. Then turn on sensor feedback and Standard fidelity to see what changes.
 - **Isolate one effect at a time.** Switch off disturbances or sensors one by one to see which one is causing what you see.
-- **Apply a scenario first, then customize.** Applying a scenario resets the sensor suite and, for mission scenarios, the bus.
+- **Load a scenario first, then customize.** Loading a scenario resets the sensor suite and, for mission scenarios, the bus. Ctrl+Z puts back what you had.
 - **Campaigns use every core but one.** Set **Parallel processes** lower to keep the machine responsive. A laptop on battery runs them much slower.
 
 ## Command-line tools
@@ -243,7 +196,10 @@ python -m spacecraft_ngc.fsw.back_to_back
 python -m spacecraft_ngc.report --html
 python -m spacecraft_ngc.report --fast             # quick checks only
 
-# Run the test suite (214 tests, about 15 minutes, 10 of them the calibration campaign)
+# Record the guided tours' runs (about 6 minutes; again after a physics change)
+python -m spacecraft_ngc.web record
+
+# Run the test suite (232 tests, about 15 minutes, 10 of them the calibration campaign)
 python -m unittest discover -s tests
 ```
 
@@ -252,7 +208,8 @@ python -m unittest discover -s tests
 ## Project layout
 
 ```
-main.py                       launch the GUI
+main.py                       launch the web GUI (same as python -m spacecraft_ngc.web)
+Dockerfile                    the hosted demo: records the tours at build time, serves --hosted on port 8080
 spacecraft_ngc/
   simulation.py               the simulation loop: truth → sensors → flight software → actuators → dynamics
   physics/                    attitude dynamics, orbit, IGRF, atmosphere, disturbances, wheels, rods
@@ -270,12 +227,13 @@ spacecraft_ngc/
   analysis/                   single run, Monte Carlo and tip-off campaigns (process workers), linear analysis,
                               pointing budget, gain design, sizing
   imaging.py                  the push-broom imager and ground geometry
-  report.py                   the design-review report
+  report.py, figures/         the design-review report and its matplotlib figures
   mission.py, verification.py reference mission, requirements and their checks
   scenarios.py, buses.py      named scenarios and bus presets
   catalog.py                  datasheet values with sources
   education/                  Learn topics and quizzes
-  gui/                        the Tkinter application
+  app/                        the GUI's model, with no GUI code: workspace and undo, run manager, hints, tours, recordings
+  web/                        the NiceGUI web app: shell, panels, 3D view, timeline, chart pages, Learn drawer, tours
 CPP_FLIGHT_SOFTWARE.md        guide to building, running and changing the C++ flight software
 fsw_cpp/                      the C++ flight software: CMake project, include/ngc, src, the ngc_fsw process, GoogleTest tests
 tests/                        golden-file, physics, interface, environment and requirement tests
@@ -289,7 +247,6 @@ The simulator is for teaching and analysis, not flight qualification.
 
 - The atmosphere is an exponential model with no solar-cycle variation.
 - The surface model ignores self-shadowing.
-- There is no GNSS receiver model: the flight software receives the true orbit.
 - The linear analysis treats the estimator as exact and the wheels as unsaturated. The validation overlay shows where that stops holding.
 - Pointing allocations (payload alignment, thermal distortion, timing, terrain) are stated values, not models.
 - The battery margin after a worst-case tip-off (ADCS-017: lowest 0.288 against a 0.25 trip) rests on an assumed 0.6 charge at separation.
